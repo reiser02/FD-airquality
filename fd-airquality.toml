@@ -119,9 +119,7 @@ round-validation-hours = 24
 # Si faltan ventanas de validación, permite buscar hacia atrás dentro del mismo bloque.
 # 0 mantiene el tramo nominal; habilitar una ampliación no permite cruzar el inicio del bloque.
 round-validation-max-hours = 336
-# Tope si el cliente tiene datos para entrenar pero no permite separar la validación.
-# En esa ronda no se aplican early stopping ni el scheduler.
-round-validation-fallback-epochs = 10
+# Los clientes que no pueden validar aplazan el entrenamiento; sus datos quedan pendientes.
 # Máximo de ventanas por actualización para todos los modelos y modos.
 batch-size = 64
 # 0 conserva el último lote aunque sea corto. 1 lo completa con ventanas de la misma época.

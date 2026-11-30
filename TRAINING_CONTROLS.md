@@ -20,7 +20,7 @@ obliga a agotar el conjunto antes de volver a sortear. Si se omite el presupuest
 cada época visita todas las ventanas admisibles. `min-train-windows` controla
 la elegibilidad de una estación y puede ser mayor que la cuota de cada época.
 
-En federado se sortea solo del bloque autorizado de la ronda; en local, del
+En federado se sortea del bloque nuevo y de los bloques pendientes; en local, del
 entrenamiento autorizado del fold. En centralizado se aplica la cuota por estación
 y luego se mezclan las selecciones en los lotes. El orden de operaciones es:
 
@@ -196,7 +196,6 @@ lr-scheduler-factor = 0.5
 min-learning-rate = 0.000001
 round-validation-hours = 24
 round-validation-max-hours = 336  # ampliación solo dentro del mismo bloque
-round-validation-fallback-epochs = 10  # tope cuando no se puede separar la validación
 ```
 
 Tras cada época se calcula en el conjunto de validación el **MSE por targets originales observados, en
@@ -208,8 +207,7 @@ No se utiliza el error externo de CV ni el test para parar o ajustar el LR.
 La pérdida optimizada puede ser MSE o multicuantil normalizada y no es esa métrica.
 
 - Early stopping para después de `patience` épocas consecutivas sin una mejora
-  mayor que `min-delta`; restaura los mejores pesos, incluyendo el estado inicial
-  si ningún ajuste lo mejora.
+  mayor que `min-delta`; restaura los mejores pesos entre las épocas entrenadas.
 - ReduceLROnPlateau reduce el LR por `factor`, respetando el mínimo. Su paciencia
   es la del scheduler de PyTorch: reduce cuando sus épocas malas **superan**
   `lr-scheduler-patience` (con cero, en la primera).
@@ -217,13 +215,13 @@ La pérdida optimizada puede ser MSE o multicuantil normalizada y no es esa mét
   del entrenamiento. Solo se ajusta una vez por modelo y fold, con todas las
   ventanas elegibles de `train` disponibles para el muestreo. AdamW, scheduler
   y paciencia se mantienen durante el ajuste; `local-epochs` es su límite total.
-- En federado se detienen **las épocas locales del bloque actual**, no las rondas.
-  El siguiente bloque sigue llegando y parte de los pesos globales agregados.
+- En federado la parada controla **las épocas locales**, no el calendario de llegadas.
+  El siguiente bloque parte del último checkpoint global aceptado.
   AdamW, scheduler, paciencia y LR inicial se reinician por ronda; no se promete
   una continuación del estado del optimizador.
 
 Con un presupuesto de una sola época no hay épocas posteriores que detener ni
-cuyo LR reducir; se ejecuta esa época sin crear una reserva adicional. El TOML
+cuyo LR reducir. La reserva federada sigue sirviendo para decidir si se acepta el candidato. El TOML
 principal permite 40 en el ajuste inicial y hasta 20 en las rondas de llegada
 posteriores; el smoke de integración mantiene una sola. Para desactivar
 explícitamente ambos controles: `early-stopping=0` y `lr-scheduler="none"`.
@@ -252,17 +250,19 @@ etiquetas de reconstrucción las lecturas del bloque nuevo. Las lecturas
 antiguas y las de la reserva pueden aparecer como entradas conocidas, no como
 objetivos de entrenamiento.
 
-Si una estación no puede separar ventanas válidas de entrenamiento y validación,
-sus ventanas admisibles del bloque se usan para entrenar. Un gateway reúne la
-validación de las estaciones activas que sí pueden separarla. Si el cliente
-(estación o gateway) queda sin validación pero tiene datos de entrenamiento,
-usa el menor entre las épocas previstas y `round-validation-fallback-epochs`,
-sin parada temprana ni scheduler. Sin ventanas de entrenamiento, queda inactivo.
-La validación completa del fold se mantiene al final del flujo federado.
+Un cliente (estación o gateway) necesita ventanas de entrenamiento y validación
+utilizable para participar. Un gateway reúne la validación utilizable de sus
+estaciones. Si ningún cliente puede participar, se omite el entrenamiento y los
+datos quedan pendientes. La primera actualización entrenada se acepta. En las
+siguientes, el modelo agregado y el vigente se evalúan en las mismas ventanas de
+la ronda, con la misma escala estacional por estación, calculada antes de la
+reserva. Solo se acepta el candidato si mejora la métrica de selección.
+La validación completa del fold se mantiene al final.
 
 La auditoría local conserva los límites y el número de ventanas de validación
-por estación, el indicador `round-validation-fallback` por cliente y los
-diagnósticos de épocas, paradas, LR y `training-validation-mse`.
+por estación, las ventanas utilizables para la comparación global y los
+diagnósticos de épocas, paradas, LR y `training-validation-mse`. Las filas
+`round-selection` registran si se entrenó, si se aceptó y qué modelo quedó vigente.
 `num-targets` usado para agregar clientes mide el soporte medio por época; un
 cliente no gana peso por ejecutar más épocas o completar un lote corto.
 

@@ -68,17 +68,19 @@ def _run_server(grid, settings, output):
 def _fit(grid: Grid, settings: RunSettings, manifest: dict, strategy: AuditedStrategy):
     configure_torch(settings, settings.seed)
     arrays = ArrayRecord(shared_state(make_model(manifest["geometry"], settings, pretrained=False)))
-    # The initial state is evaluated only when the protocol allows it.
-    validation_config = ConfigRecord({"split": "validation"})
-    initial_messages = strategy.configure_evaluate(0, arrays, validation_config, grid)
-    strategy.aggregate_evaluate(0, grid.send_and_receive(initial_messages, timeout=3600))
-    if rounds := training_stage_count(settings, settings.federation_mode):
+    rounds = training_stage_count(settings, settings.federation_mode)
+    if strategy.progressive:
+        strategy.fit_arrivals(grid, arrays)
+    elif rounds:
         strategy.start(
             grid=grid, initial_arrays=arrays,
             num_rounds=rounds,
             train_config=ConfigRecord(),
             evaluate_config=ConfigRecord({"split": "validation"}),
         )
+    else:
+        messages = strategy.configure_evaluate(0, arrays, ConfigRecord({"split": "validation"}), grid)
+        strategy.aggregate_evaluate(0, grid.send_and_receive(messages, timeout=3600))
     return strategy.evaluate_test(grid)
 
 

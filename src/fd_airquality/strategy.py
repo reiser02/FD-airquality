@@ -45,7 +45,7 @@ def aggregate_training(contents: list[RecordDict], weighted_by_key: str) -> Metr
                 record["train-objective-normalized"] * record["num-targets"] for record in records
             ) / total_targets
     for key in ("candidate-windows", "availability-excluded-windows", "idle-client", "round-validation-excluded-windows",
-                "round-validation-windows", "round-validation-fallback",
+                 "round-validation-windows", "round-scoring-windows",
                 "arrival-unobserved-windows", "admissible-windows", "unique-training-windows",
                 "padded-context-slots", "padded-target-slots"):
         if all(key in record for record in records):
@@ -206,7 +206,8 @@ class AuditedStrategy(Strategy):
         self.gateway_history: list[dict] = []
         self.runtime_nodes: dict[int, int] = {}
         self.validation_support: dict[int, tuple[int, int]] = {}
-        self.trained_targets = 0
+        self.pending_rounds = [1] * count
+        self.reserved_rounds: list[int] = []
 
     def summary(self) -> None:
         self.delegate.summary()
@@ -218,24 +219,21 @@ class AuditedStrategy(Strategy):
         report_progress("train", f"round={server_round}/{self.settings.num_server_rounds} "
                         f"max_epochs={round_epoch_limit(geometry, self.settings, server_round)} "
                         f"waiting_clients={self.client_count}; clientes gestionados por Ray")
-        self.current_arrays = arrays
-        lower, cutoff = round_bounds(geometry, self.settings, server_round)
+        self.current_arrays = self.best_arrays if self.best_arrays is not None else arrays
+        _, cutoff = round_bounds(geometry, self.settings, server_round)
         if cutoff is not None:
-            config = ConfigRecord(dict(config) | {"available-through-ns": cutoff.value})
-            if lower is not None:
-                config["available-from-ns"] = lower.value
-        return self._runtime_messages(self.delegate.configure_train(server_round, arrays, config, grid))
+            config = ConfigRecord(dict(config) | {"available-through-ns": cutoff.value,
+                                                  "pending-rounds": self.pending_rounds.copy(),
+                                                  "reserved-rounds": self.reserved_rounds.copy()})
+        return self._runtime_messages(self.delegate.configure_train(server_round, self.current_arrays, config, grid))
 
     def configure_evaluate(
         self, server_round: int, arrays: ArrayRecord, config: ConfigRecord, grid: Grid
     ) -> Iterable[Message]:
-        self.current_arrays = arrays
-        # No validation information is revealed until the fold's training
-        # stream is complete. In particular it cannot select an earlier-round
-        # state which would then be backdated into a subsequent arrival stream.
-        if (config.get("split", "validation") == "validation"
-                and self.progressive and server_round < self.settings.num_server_rounds):
-            return []
+        if config.get("split", "validation") == "validation":
+            if self.progressive and server_round != self.settings.num_server_rounds:
+                raise ValueError("La validación del fold solo está disponible después de la última llegada.")
+            self.current_arrays = arrays
         report_progress(str(config.get("split", "validation")), f"round={server_round} "
                         f"waiting_clients={self.client_count}")
         return self._runtime_messages(self.delegate.configure_evaluate(server_round, arrays, config, grid))
@@ -243,7 +241,70 @@ class AuditedStrategy(Strategy):
     @property
     def progressive(self) -> bool:
         return bool(not is_zero_shot(self.settings) and self.settings.arrival_period_hours
-                    and self.manifest["geometry"].get("split_mode") == "global")
+                     and self.manifest["geometry"].get("split_mode") == "global")
+
+    def fit_arrivals(self, grid: Grid, initial_arrays: ArrayRecord) -> None:
+        """Gate a candidate before it can seed the next arrival."""
+        for number in range(1, self.settings.num_server_rounds + 1):
+            config = ConfigRecord({"split": "round-support", "pending-rounds": self.pending_rounds.copy(),
+                                   "reserved-rounds": self.reserved_rounds.copy()})
+            requests = self.configure_evaluate(number, ArrayRecord(), config, grid)
+            support = self._check_panel(grid.send_and_receive(requests, timeout=3600), "round-support")
+            available = {reply.content["metrics"]["partition-id"] for reply in support
+                         if reply.content["metrics"].get("can-train")}
+            windows = self._round_support(support)
+            decision = {"validation-stations": sum(count > 0 for count in windows.values()),
+                        "trained": 0, "accepted": 0}
+            if available:
+                requests = self.configure_train(number, initial_arrays, ConfigRecord(), grid)
+                training = grid.send_and_receive(requests, timeout=3600)
+                candidate, train_metrics = self.aggregate_train(number, training)
+                trained = {reply.content["metrics"]["partition-id"] for reply in training
+                           if reply.content["metrics"]["num-examples"]}
+                if trained != available or not train_metrics["num-examples"]:
+                    raise RuntimeError("El entrenamiento no coincide con el soporte previo de la ronda.")
+                self.reserved_rounds.append(number)
+                metrics, candidate_support = self._evaluate_arrival(grid, number, candidate, windows, "round-candidate")
+                score = selection_value(dict(metrics), self.settings)
+                decision.update({"trained": 1, "candidate-score": score})
+                if self.best_arrays is not None:
+                    incumbent, incumbent_support = self._evaluate_arrival(
+                        grid, number, self.best_arrays, windows, "round-incumbent",
+                    )
+                    if candidate_support != incumbent_support:
+                        raise RuntimeError("Los modelos de la ronda se evaluaron con distinto soporte.")
+                    decision["incumbent-score"] = selection_value(dict(incumbent), self.settings)
+                if "incumbent-score" not in decision or score < decision["incumbent-score"]:
+                    self._select(candidate, number, score)
+                    for partition in trained:
+                        self.pending_rounds[partition] = number + 1
+                    decision["accepted"] = 1
+            decision["selected-round"] = self.best_round
+            self._record(number, "round-selection", [], MetricRecord(decision))
+            report_progress("round-selection", f"round={number} trained={decision['trained']} "
+                            f"accepted={decision['accepted']} selected_round={self.best_round}")
+        if self.best_arrays is None:
+            raise ValueError("Ninguna ronda pudo entrenar con validación; no hay un modelo ajustado para el test.")
+        requests = self.configure_evaluate(
+            self.settings.num_server_rounds, self.best_arrays, ConfigRecord({"split": "validation"}), grid,
+        )
+        self.aggregate_evaluate(self.settings.num_server_rounds, grid.send_and_receive(requests, timeout=3600))
+
+    def _round_support(self, replies):
+        return {content["metrics"]["partition-id"]: content["metrics"]["num-examples"]
+                for content in self._station_contents(replies)}
+
+    def _evaluate_arrival(self, grid, number, arrays, windows, label):
+        requests = self.configure_evaluate(number, arrays, ConfigRecord({"split": "round-validation"}), grid)
+        replies = self._check_panel(grid.send_and_receive(requests, timeout=3600), "round-validation")
+        if self._round_support(replies) != windows:
+            raise RuntimeError("La evaluación no usó las ventanas declaradas para la ronda.")
+        contents = [content for content in self._station_contents(replies) if content["metrics"]["num-examples"]]
+        support = {row["partition-id"]: tuple(row[key] for key in ("num-targets", "mase-count", "rmsse-count"))
+                   for row in (content["metrics"] for content in contents)}
+        metrics = aggregate_evaluation(contents, "num-examples")
+        self._record(number, label, replies, metrics)
+        return metrics, support
 
     def _runtime_messages(self, messages: Iterable[Message]) -> list[Message]:
         messages = list(messages)
@@ -284,30 +345,24 @@ class AuditedStrategy(Strategy):
         lower, upper = metrics.get("round-validation-from-ns"), metrics.get("round-validation-through-ns")
         if windows == 0 and lower is None and upper is None:
             return
-        nominal = round_validation_bounds(geometry, self.settings, server_round)
-        extended = round_validation_bounds(geometry, self.settings, server_round, allow_extension=True)
+        nominal = round_validation_bounds(geometry, self.settings, server_round, required=True)
+        extended = round_validation_bounds(geometry, self.settings, server_round, allow_extension=True, required=True)
         if (nominal is None or type(windows) is not int or windows < 1
                 or type(lower) is not int or type(upper) is not int or upper != nominal[1].value
-                or not extended[0].value <= lower <= nominal[0].value or not metrics["num-examples"]):
+                or not extended[0].value <= lower <= nominal[0].value):
             raise ValueError("El conjunto de validación no respeta el bloque de la ronda.")
-        if metrics["train-last-target-ns"] >= lower:
+        if metrics["num-examples"] and metrics["train-last-target-ns"] >= lower:
             raise ValueError("El entrenamiento utiliza targets del conjunto de validación de la ronda.")
 
     def _check_round_validation_budget(self, metrics, geometry, server_round) -> None:
-        if not metrics["num-examples"] or not controls_enabled(self.settings):
+        if not metrics["num-examples"]:
             return
-        epochs = round_epoch_limit(geometry, self.settings, server_round)
-        if epochs == 1:
-            return
-        windows = metrics["round-validation-windows"]
-        if metrics["round-validation-fallback"] != int(not windows):
-            raise ValueError("El estado de validación no coincide con el soporte declarado.")
-        if windows:
-            if metrics.get("training-validation-windows") != windows:
-                raise ValueError("La evaluación de validación no usa el conjunto declarado.")
-        elif (metrics["epochs-completed"] != min(epochs, self.settings.round_validation_fallback_epochs)
-              or "training-validation-windows" in metrics):
-            raise ValueError("El cliente excede o no respeta el presupuesto sin validación.")
+        windows = metrics["round-scoring-windows"]
+        if not 0 < windows <= metrics["round-validation-windows"]:
+            raise ValueError("El cliente entrenó sin validación de la ronda.")
+        if (controls_enabled(self.settings) and round_epoch_limit(geometry, self.settings, server_round) > 1
+                and metrics.get("training-validation-windows") != windows):
+            raise ValueError("La evaluación de validación no usa el conjunto declarado.")
 
     def _check_panel(self, replies: Iterable[Message], split: str, server_round: int = 0) -> list[Message]:
         replies = list(replies)
@@ -331,7 +386,7 @@ class AuditedStrategy(Strategy):
                 if self.runtime_nodes.get(reply.metadata.src_node_id) != partition:
                     raise ValueError(f"La identidad del nodo no coincide con el gateway {partition}.")
                 self._check_gateway(reply.content, partition, split, server_round)
-            if split == "train" and (self.gateway_members is None or metrics["num-examples"]):
+            if split == "train" and (metrics["num-examples"] or self.gateway_members is None and not self.progressive):
                 arrays = reply.content["arrays"].to_numpy_ndarrays()
                 if any(not np.isfinite(array).all() for array in arrays):
                     raise ValueError("Un cliente devolvió pesos no finitos.")
@@ -340,10 +395,17 @@ class AuditedStrategy(Strategy):
         # Ray completion order must not change floating-point aggregation order.
         return sorted(replies, key=lambda reply: reply.content["metrics"]["partition-id"])
 
-    def _check_station(self, metrics, partition: int, split: str, server_round: int) -> None:
+    def _check_station(self, metrics, partition: int, split: str, server_round: int, *, gateway=None) -> None:
         client = self.manifest["clients"][partition]
         geometry = self.manifest["geometry"]
         horizon = geometry["horizon"]
+        if split in {"round-support", "round-validation"}:
+            examples = metrics["num-examples"]
+            targets = metrics.get("num-targets", examples)
+            if (not 0 <= examples <= client["num_train_windows"] or not examples <= targets <= examples * horizon
+                    or any(not np.isfinite(value) for value in metrics.values())):
+                raise ValueError(f"Soporte de validación de ronda incorrecto para {client['station']}.")
+            return
         selection_subset = split == "validation" and calibration_enabled(self.settings)
         dynamic = selection_subset or split == "train" and (
             self.progressive or self.settings.training_data_availability_threshold != "0.0"
@@ -355,7 +417,9 @@ class AuditedStrategy(Strategy):
         if not 0 <= examples <= limit or (not dynamic and examples != limit):
             raise ValueError(f"Número de ventanas incoherente para {client['station']}.")
         if split == "train" and self.progressive:
-            lower, cutoff = round_bounds(geometry, self.settings, server_round)
+            first_round = self.pending_rounds[partition if gateway is None else gateway]
+            lower, _ = round_bounds(geometry, self.settings, first_round)
+            _, cutoff = round_bounds(geometry, self.settings, server_round)
             if metrics.get("available-through-ns") != cutoff.value:
                 raise ValueError("El cliente no respeta el reloj de llegada.")
             if metrics.get("available-from-ns") != (lower.value if lower is not None else None):
@@ -401,7 +465,7 @@ class AuditedStrategy(Strategy):
             row = content[f"station-{station}"]
             if row["partition-id"] != station:
                 raise ValueError(f"Estación incorrecta para el gateway {partition}.")
-            self._check_station(row, station, split, server_round)
+            self._check_station(row, station, split, server_round, gateway=partition)
             rows.append(row)
         if split == "train":
             epochs = metrics["epochs-completed"]
@@ -410,8 +474,8 @@ class AuditedStrategy(Strategy):
                         or row["num-targets"] != row["selected-target-occurrences"] / (epochs or 1)):
                     raise ValueError("Soporte local incompatible con las épocas del gateway.")
             for key in ("num-examples", "admissible-windows", "unique-training-windows",
-                        "selected-target-occurrences", "round-validation-windows"):
-                if metrics[key] != sum(row[key] for row in rows):
+                        "selected-target-occurrences", "round-validation-windows", "round-scoring-windows"):
+                if metrics[key] != sum(row.get(key, 0) for row in rows):
                     raise ValueError(f"La suma de las estaciones no coincide con el gateway: {key}.")
             if ("arrays" in content) != bool(metrics["num-examples"]):
                 raise ValueError("El gateway debe actualizar pesos solo cuando entrenó con datos.")
@@ -431,7 +495,7 @@ class AuditedStrategy(Strategy):
         return [stations[station] for station in sorted(stations)]
 
     def _record(self, server_round: int, split: str, replies: list, metrics: MetricRecord) -> None:
-        if self.gateway_members is not None:
+        if self.gateway_members is not None and replies:
             activity_key = "num-examples" if split == "train" else "num-stations"
             metrics.update({"num-clients": self.client_count, "num-stations": len(self.manifest["clients"]),
                             "active-gateways": sum(reply.content["metrics"][activity_key] > 0
@@ -467,16 +531,12 @@ class AuditedStrategy(Strategy):
     def aggregate_train(self, server_round: int, replies: Iterable[Message]):
         replies = self._check_panel(replies, "train", server_round)
         active = [reply for reply in replies if reply.content["metrics"]["num-examples"] > 0]
-        self.trained_targets += sum(reply.content["metrics"].get("num-targets", reply.content["metrics"]["num-examples"]) for reply in active)
-        if server_round == self.settings.num_server_rounds and not self.trained_targets:
-            raise ValueError("No hay ventanas admisibles de entrenamiento en ninguna ronda del fold.")
         if not active:
-            if self.current_arrays is None:
-                raise RuntimeError("No hay estado global para la ronda sin datos.")
+            if self.best_arrays is None:
+                raise ValueError("No hay ventanas admisibles de entrenamiento para ajustar el modelo federado.")
             metrics = aggregate_training([reply.content for reply in replies], "num-examples")
-            self._save(self.output / "last_model.pt", self.current_arrays, server_round)
             self._record(server_round, "train", replies, metrics)
-            return self.current_arrays, metrics
+            return self.best_arrays, metrics
         if self.settings.model in GRANITE:
             if self.current_arrays is None:
                 raise RuntimeError("Falta el estado global anterior para agregar adaptadores.")
@@ -515,9 +575,6 @@ class AuditedStrategy(Strategy):
         return arrays, metrics
 
     def aggregate_evaluate(self, server_round: int, replies: Iterable[Message]):
-        replies = list(replies)
-        if not replies and self.progressive and server_round < self.settings.num_server_rounds:
-            return None
         replies = self._check_panel(replies, "validation")
         # Calendar support and undefined scaled metrics legitimately differ by
         # station. Our audited reducer pools them without Flower's equal-key
@@ -529,13 +586,17 @@ class AuditedStrategy(Strategy):
         metrics.update(coverage_metrics(contents, self.manifest))
         self._record(server_round, "validation", replies, metrics)
         score = selection_value(dict(metrics), self.settings)
-        if score < self.best_score:
-            self.best_score, self.best_round = score, server_round
-            self.best_arrays = ArrayRecord(self.current_arrays.to_torch_state_dict())
-            self._save(self.output / "best_model.pt", self.best_arrays, server_round)
-            report_progress("checkpoint", f"selected_round={server_round} "
-                            f"{self.settings.selection_metric}={score:.6g}")
+        if self.progressive:
+            self.best_score = score  # Final fold validation reports the incumbent without selecting again.
+        elif score < self.best_score:
+            self._select(self.current_arrays, server_round, score)
         return metrics
+
+    def _select(self, arrays, number, score) -> None:
+        self.best_score, self.best_round = score, number
+        self.best_arrays = ArrayRecord(arrays.to_torch_state_dict())
+        self._save(self.output / "best_model.pt", self.best_arrays, number)
+        report_progress("checkpoint", f"selected_round={number} {self.settings.selection_metric}={score:.6g}")
 
     def evaluate_test(self, grid: Grid) -> MetricRecord:
         if self.best_arrays is None:

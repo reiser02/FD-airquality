@@ -140,7 +140,7 @@ def test_fixed_normalization_is_masked_and_audited_per_fold(arrival_prepared, tm
 @pytest.mark.parametrize(("model", "strategy"), [
     ("mlp", "fedavg"), ("nlinear", "fedprox"), ("nhits", "fedavg"), ("autoencoder", "fedprox"),
 ])
-def test_actual_flower_strategy_uses_declared_round_blocks_and_no_early_validation(
+def test_actual_flower_strategy_uses_round_validation_without_accessing_fold_validation_early(
     arrival_prepared, tmp_path, flower_grid, model, strategy,
 ):
     path, manifest = arrival_prepared
@@ -157,8 +157,6 @@ def test_actual_flower_strategy_uses_declared_round_blocks_and_no_early_validati
     for _, station in train.groupby("station"):
         assert station.iloc[0]["num-examples"] > station.iloc[1:]["num-examples"].max()
         assert station.iloc[1:]["num-examples"].le(16).all()
-        assert (station.iloc[1:]["available-from-ns"].to_numpy()
-                == station.iloc[:-1]["available-through-ns"].to_numpy()).all()
         assert (station.iloc[1:]["train-first-target-ns"] >= station.iloc[1:]["available-from-ns"]).all()
         assert np.all(np.diff(station["available-through-ns"]) == pd.Timedelta(hours=48).value)
         assert (station["train-last-target-ns"] < station["available-through-ns"]).all()
@@ -169,7 +167,9 @@ def test_actual_flower_strategy_uses_declared_round_blocks_and_no_early_validati
     validations = [config for kind, config in grid.requests if config.get("split") == "validation"]
     assert len(validations) == 2 and all(config["server-round"] == 3 for config in validations)
     result = json.loads((output / "test_metrics.json").read_text())
-    assert result["selected_round"] == 3
+    decisions = pd.read_csv(output / "round_metrics.csv").query("split == 'round-selection'")
+    assert decisions["trained"].tolist() == [1, 1, 1]
+    assert result["selected_round"] == decisions["selected-round"].iloc[-1]
     assert result["test"]["num-targets"] == sum(client["num_test_targets"] for client in manifest["clients"])
     if model != "autoencoder":
         assert np.isfinite(result["test"]["crps"])
@@ -179,28 +179,33 @@ def test_actual_flower_strategy_uses_declared_round_blocks_and_no_early_validati
     assert last["information_cutoff"] == manifest["geometry"]["validation_start"]
     metadata = json.loads((output / "run.json").read_text())
     arrival = metadata["arrival_protocol"]
-    assert arrival["training_targets"] == "current_block_only"
-    assert arrival["history"] == "new-only"
+    assert arrival["training_targets"] == "current_and_pending_blocks"
+    assert arrival["history"] == "unaccepted_blocks"
     assert arrival["block_schedule"] == "initial_prefix_then_calendar_increments"
     assert metadata["training_budget"]["federated_update_epochs"] == 2
     assert metadata["window_protocol"]["short_training_batch"] == "keep_without_replacement"
 
 
-@pytest.mark.parametrize("model_name", ["mlp", "flowstate-r1"])
-def test_new_blocks_continue_from_the_previous_aggregated_weights(
-    arrival_prepared, tmp_path, monkeypatch, flower_grid, mock_granite, model_name,
+@pytest.mark.parametrize(("model_name", "padding", "round_two_score"), [
+    ("mlp", "none", 3.), ("flowstate-r1", "both", 2.),
+])
+def test_rejected_round_replays_its_training_targets_from_the_last_accepted_model(
+    arrival_raw, tmp_path, monkeypatch, flower_grid, mock_granite, model_name, padding, round_two_score,
 ):
     from fd_airquality.client_app import train_local
     from fd_airquality.models import shared_state
 
-    path, _ = arrival_prepared
-    incoming, aggregated = {}, {}
+    raw, config = arrival_raw
+    path = prepare(raw, tmp_path / "prepared", "PM25", replace(config, window_padding=padding))
+    incoming, aggregated, blocks = {}, {}, []
 
     def train(model, dataset, settings, device, seed, proximal_mu=0., **kwargs):
         number = (seed - settings.seed) // 100_003
         incoming.setdefault(number, []).append({
             key: value.detach().clone() for key, value in shared_state(model).items()
         })
+        if number == 3:
+            blocks.append(dataset.blocks.datasets)
         return train_local(model, dataset, settings, device, seed, proximal_mu, **kwargs)
 
     aggregate_train = AuditedStrategy.aggregate_train
@@ -212,20 +217,40 @@ def test_new_blocks_continue_from_the_previous_aggregated_weights(
         }
         return arrays, metrics
 
+    evaluate_arrival = AuditedStrategy._evaluate_arrival
+
+    def evaluate(self, grid, number, arrays, windows, label):
+        metrics, support = evaluate_arrival(self, grid, number, arrays, windows, label)
+        metrics["macro-mase"] = (2. if label == "round-incumbent"
+                                 else {1: 1., 2: round_two_score, 3: 1.}[number])
+        return metrics, support
+
     monkeypatch.setattr("fd_airquality.client_app.train_local", train)
     monkeypatch.setattr(AuditedStrategy, "aggregate_train", aggregate)
+    monkeypatch.setattr(AuditedStrategy, "_evaluate_arrival", evaluate)
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), model=model_name,
                            lora_targets="proj" if model_name == "flowstate-r1" else "auto",
                            missing_policy="ffill" if model_name == "flowstate-r1" else "auto",
-                           num_server_rounds=3, hidden_size=8, batch_size=16, mlflow_tracking_uri="disabled")
-    run_server(flower_grid(settings, 2), settings)
+                           num_server_rounds=3, round_validation_hours=6, hidden_size=8, batch_size=16,
+                           mlflow_tracking_uri="disabled")
+    output = run_server(flower_grid(settings, 2), settings)
     assert set(incoming) == {1, 2, 3}
     for number in (2, 3):
         assert len(incoming[number]) == 2
         for state in incoming[number]:
-            for key, expected in aggregated[number - 1].items():
+            for key, expected in aggregated[1].items():
                 torch.testing.assert_close(state[key], expected, rtol=0, atol=0)
     assert any(not torch.equal(aggregated[1][key], value) for key, value in incoming[1][0].items())
+    assert any(not torch.equal(aggregated[1][key], value) for key, value in aggregated[2].items())
+    assert len(blocks) == 2
+    for station in blocks:
+        assert len(station) == 2 and all(len(block) for block in station)
+        for block in station:
+            first, last = block.target_time_bounds()
+            assert block.arrival_lower.value <= first <= last < block.round_validation_interval[0].value
+    decisions = pd.read_csv(output / "round_metrics.csv").query("split == 'round-selection'")
+    assert decisions["accepted"].tolist() == [1, 0, 1]
+    assert decisions["selected-round"].tolist() == [1, 1, 3]
 
 
 @pytest.mark.parametrize("violation", ["old_target", "future_target", "wrong_block", "missing_interval"])
@@ -233,6 +258,7 @@ def test_server_rejects_training_outside_the_new_block(arrival_prepared, tmp_pat
     path, manifest = arrival_prepared
     settings = RunSettings(manifest=str(path), num_server_rounds=3)
     strategy = AuditedStrategy(settings, manifest, tmp_path)
+    strategy.pending_rounds = [2, 2]
     lower, upper = round_bounds(manifest["geometry"], settings, 2)
     request = Message(content=RecordDict(), dst_node_id=10, message_type="train")
     replies = []
@@ -287,9 +313,10 @@ def test_empty_early_round_is_explicit_and_not_averaged_as_an_update(arrival_pre
                             arrival_period_hours=96, hidden_size=8,
                            mlflow_tracking_uri="disabled")
     output = run_server(flower_grid(settings, 2), settings)
-    history = pd.read_csv(output / "round_metrics.csv").query("split == 'train'")
-    assert history.iloc[0]["num-targets"] == 0
-    assert history.iloc[0]["idle-client"] == 2
+    history = pd.read_csv(output / "round_metrics.csv")
+    assert history.query("split == 'round-selection'").iloc[0]["trained"] == 0
+    history = history.query("split == 'train'")
+    assert history.iloc[0]["round"] == 2
     assert history.iloc[-1]["num-targets"] > 0
 
 
@@ -310,14 +337,16 @@ def test_empty_new_block_keeps_weights_instead_of_replaying_old_data(arrival_raw
 
     monkeypatch.setattr(AuditedStrategy, "_save", record)
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), num_server_rounds=3,
+                           round_validation_hours=6,
                            hidden_size=8, batch_size=32, pad_last_batch=0, mlflow_tracking_uri="disabled")
     output = run_server(flower_grid(settings, 2), settings)
-    rounds = pd.read_csv(output / "round_metrics.csv").query("split == 'train'").set_index("round")
+    history = pd.read_csv(output / "round_metrics.csv")
+    rounds = history.query("split == 'train'").set_index("round")
     assert rounds.loc[2, "num-targets"] > 0
-    assert rounds.loc[3, "num-targets"] == rounds.loc[3, "optimizer-steps"] == 0
-    assert rounds.loc[3, "idle-client"] == 2
-    for key, expected in states[2].items():
-        torch.testing.assert_close(states[3][key], expected, rtol=0, atol=0)
+    assert list(states) == [1, 2]
+    decisions = history.query("split == 'round-selection'").set_index("round")
+    assert decisions.loc[3, "trained"] == 0
+    assert decisions.loc[3, "selected-round"] == decisions.loc[2, "selected-round"]
 
 
 def test_masked_block_diagnostics_account_for_every_retained_window(arrival_prepared):

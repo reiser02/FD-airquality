@@ -34,7 +34,7 @@ from fd_airquality.neural import trained_quantiles
 from fd_airquality.probabilistic import MEDIAN_ANCHORED_REARRANGEMENT
 from fd_airquality.run_logging import flush_run_logs
 from fd_airquality.settings import FEDERATED_MODES, GATEWAY_MODE, ZERO_SHOT, RunSettings
-from fd_airquality.training_control import controls_enabled, training_stage_count
+from fd_airquality.training_control import training_stage_count
 
 MODEL_LABELS = {
     "mlp": "MLP", "autoencoder": "Autoencoder", "autoencoder-tiny": "Autoencoder Tiny",
@@ -61,9 +61,11 @@ _TRACKED_METRICS = {
         "train-seconds", "peak-cuda-allocated-mib", "trainable-parameters",
         "uplink-tensor-bytes", "downlink-tensor-bytes", "global-state-tensor-bytes",
         "server-aggregation-seconds", "server-aggregation-cuda", "replacement-window-occurrences",
-        "active-gateways", "round-validation-windows", "round-validation-fallback",
+        "active-gateways", "round-validation-windows", "round-scoring-windows",
     ),
     "validation": _EVALUATION_METRICS,
+    "round-selection": ("validation-stations", "trained", "accepted", "selected-round",
+                        "candidate-score", "incumbent-score"),
     "test": _EVALUATION_METRICS,
     "selection": ("round", "validation_score"),
     "runtime": ("wall-seconds",),
@@ -204,9 +206,9 @@ def write_run(output: Path, settings: RunSettings, manifest: dict, mode: str) ->
         round_epoch_limit(manifest["geometry"], settings, 2)
         if progressive and settings.num_server_rounds > 1 else None
     )
-    validation_schedule = "after_final_arrival" if progressive else "each_stage"
+    validation_schedule = "each_arrival_and_final_fold" if progressive else "each_trained_stage"
     if not federated:
-        validation_schedule = "before_and_after_fit" if stages else "reference_only"
+        validation_schedule = "after_fit" if stages else "reference_only"
     metadata = model_metadata(manifest["geometry"], settings)
     (output / "run.json").write_text(json.dumps({
         "mode": mode, "settings": asdict(settings),
@@ -241,12 +243,12 @@ def write_run(output: Path, settings: RunSettings, manifest: dict, mode: str) ->
         },
         "probabilistic_protocol": uncertainty_protocol(settings, metadata),
         "arrival_protocol": {"period_hours": settings.arrival_period_hours if progressive else 0,
-                              "history": "new-only" if progressive else None,
-                              "training_targets": ("current_block_only" if progressive else
+                               "history": "unaccepted_blocks" if progressive else None,
+                               "training_targets": ("current_and_pending_blocks" if progressive else
                                                    "full_fold_training" if stages else None),
                               "block_schedule": "initial_prefix_then_calendar_increments" if progressive else None,
                                "validation": validation_schedule,
-                                "weight_continuity": "within_fold_rounds_only" if federated else None},
+                                 "weight_continuity": "last_accepted_checkpoint" if federated else None},
         "metric_protocol": {"implementation": "masked_seasonal_errors_v2",
                              "reference": manifest["geometry"].get("error_scale_reference", "pre-evaluation"),
                              "policy": manifest["geometry"].get("error_scale_policy", "unfloored")},
@@ -266,10 +268,10 @@ def write_run(output: Path, settings: RunSettings, manifest: dict, mode: str) ->
             "scheduler_patience": settings.lr_scheduler_patience,
             "scheduler_factor": settings.lr_scheduler_factor,
             "min_lr": settings.min_learning_rate,
-            "federated_validation": "tail_of_each_round" if progressive and controls_enabled(settings) else None,
+            "federated_validation": "tail_of_each_round" if progressive else None,
             "round_validation_hours": settings.round_validation_hours if progressive else None,
             "round_validation_max_hours": settings.round_validation_max_hours if progressive else None,
-            "round_validation_fallback_epochs": settings.round_validation_fallback_epochs if progressive else None,
+            "round_without_validation": "defer_training" if progressive else None,
             "single_epoch_budget": settings.local_epochs == 1,
         },
     }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -354,8 +356,6 @@ class RunTracker:
                            "gateway_topology_sha256": file_digest(self.output / TOPOLOGY_FILENAME)})
         if federated_training and geometry.get("split_mode") == "global":
             params["arrival_period_hours"] = settings.arrival_period_hours
-            if settings.arrival_period_hours and controls_enabled(settings):
-                params["round_validation_fallback_epochs"] = settings.round_validation_fallback_epochs
             if settings.arrival_period_hours and settings.num_server_rounds > 1:
                 params["federated_update_epochs"] = round_epoch_limit(geometry, settings, 2)
         for key in ("revision", "inference_parameters", "inference_macs"):

@@ -72,7 +72,7 @@ class RunSettings:
     min_learning_rate: float = 0.000001
     round_validation_hours: int = 24
     round_validation_max_hours: int = 0
-    round_validation_fallback_epochs: int = 10
+    round_validation_fallback_epochs: int = 10  # Accepted for compatibility with saved settings.
     federation_mode: str = "federated"
     gateway_num_clients: int = 4
     gateway_seed: int = 42

@@ -135,7 +135,7 @@ univariante sobre las mismas ventanas. No se comparten estadísticas de normaliz
   defecto). La reconstrucción solo usa el contexto de ventanas de entrenamiento;
   no imputa huecos ni ve targets de validación/test. Flower agrega encoder,
   decoder y cabeza. `latent-size` es 16 por defecto; la selección usa únicamente
-  error de forecasting, no reconstrucción. La ronda cero es persistencia.
+  error de forecasting, no reconstrucción. Los pesos iniciales equivalen a persistencia.
 - **NLinear y NHITS:** actualmente se utilizan directamente las clases del paquete
   NeuralForecast, sus máscaras, su `TemporalNorm` y sus pérdidas. El bucle externo
   conserva AdamW, Flower y los cortes auditados. No se copia su implementación.
@@ -143,7 +143,7 @@ univariante sobre las mismas ventanas. No se comparten estadísticas de normaliz
   `W0 + (alpha/r) BA`, no MLP externo ni fine-tuning completo. Pesos preentrenados
   y dropout del backbone permanecen congelados/en evaluación, pero autograd
   atraviesa los adaptadores. El dropout LoRA es configurable aparte. A se inicializa
-  con Gaussianas de desviación 0,02 y B a cero: la ronda cero conserva el predictor.
+  con Gaussianas de desviación 0,02 y B a cero: antes del ajuste se conserva el predictor.
   La semilla por capa no depende del cargador ni de la identidad del cliente.
   No se agregan buffers, escaladores ni parámetros complejos del SSM.
 
@@ -265,10 +265,11 @@ también el rendimiento dando igual importancia a cada estación.
 
 ## Selección y evaluación
 
-Cada ronda evalúa **validación local**, no un dataset central. La **MASE macro** de
-validación selecciona el checkpoint, incluida la ronda cero. Se puede elegir
-explícitamente `macro-rmsse`, nunca una métrica de test. Al terminar
-se envía ese checkpoint a todos los clientes para evaluar el test una sola vez.
+La primera ronda que entrena establece el modelo global vigente. En cada llegada
+posterior se evalúan el candidato y el vigente en las mismas ventanas locales
+reservadas. La **MASE macro** de validación decide si se acepta la actualización.
+Se puede elegir explícitamente `macro-rmsse`. Al terminar se envía el modelo
+vigente a todos los clientes para evaluar el test una sola vez.
 El test no decide rondas ni hiperparámetros automáticamente.
 
 No se calculan MAE/RMSE no escalados ni la persistencia evaluada con ellos en las
@@ -373,21 +374,19 @@ Se ofrecen dos controles entrenados, además de la persistencia en todas las mé
 
 1. **Local:** un modelo independiente por estación, con la misma inicialización
    y las mismas ventanas locales. No hay agregación ni intercambio entre modelos;
-   cada estación selecciona por su MASE de validación predeterminada. Se guarda
-   el estado seleccionado por estación, que puede ser el inicial o el ajustado.
+   se guarda el checkpoint ajustado de cada estación.
 2. **Centralizado:** un único modelo accede a todas las ventanas de entrenamiento
    mediante `ConcatDataset`. Se concatena el índice de muestras, **no las series
    raw**; ninguna ventana cruza una estación, hueco o split. Conserva exactamente
    el escalador de entrenamiento de cada estación, por lo que el objetivo sigue
-   siendo MSE normalizado por estación, ponderado por ventanas. Selecciona por
-   la misma MASE macro de validación que FL. Es un control metodológico que
+   siendo MSE normalizado por estación, ponderado por ventanas. Es un control metodológico que
    deliberadamente elimina la restricción de acceso local a los datos.
 
 Los controles usan las mismas funciones `train_local` y `evaluate_local` que
 Flower. Cada modelo local o centralizado se ajusta una sola vez por fold,
 durante hasta `local-epochs` épocas y sin reiniciar AdamW. Todo su `train`
-autorizado está disponible para muestreo desde la primera época. Se comparan
-los estados antes y después del ajuste en validación. Solo en federado se
+autorizado está disponible para muestreo desde la primera época. El estado
+inicial no participa en la selección. Solo en federado se
 programan `num-server-rounds` rondas de entrenamiento; no se equipara la
 exposición a datos ni el presupuesto entre métodos. FedProx aplica su
 penalización solo al caso federado.

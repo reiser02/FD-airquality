@@ -193,8 +193,7 @@ def _fit(settings, mode, manifest, artifacts, datasets, output, tracker, *, trai
                 selected_states[index] = _copy_state(models[index])
                 report_progress("checkpoint", f"model_index={index} selected={label} score={candidate:.6g}")
 
-    # Keep the historical "round" fields as checkpoint indices: 0 initial, 1 fitted.
-    validate_checkpoint(0, "initial" if train else "reference")
+    # Round 0 is reserved for candidates that do not fit weights.
     fit_step = int(train)
     if train:
         report_progress("train", f"single-fit mode={mode} max_epochs={settings.local_epochs}")
@@ -225,7 +224,7 @@ def _fit(settings, mode, manifest, artifacts, datasets, output, tracker, *, trai
             )
             recorder.rounds.append({"round": fit_step, "split": "train", **metrics})
             tracker.log_metrics("train", metrics, fit_step)
-        validate_checkpoint(fit_step, "fitted")
+    validate_checkpoint(fit_step, "fitted" if train else "reference")
 
     for index, model in enumerate(models):
         last_filename = f"client_{index:03d}_last_model.pt" if independent else "last_model.pt"

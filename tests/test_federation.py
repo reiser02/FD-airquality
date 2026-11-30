@@ -34,14 +34,14 @@ def test_flower_rounds_write_metrics_and_checkpoints(prepared, tmp_path, flower_
     assert results["test"]["num-clients"] == len(clients)
     assert results["test"]["num-targets"] == sum(client["num_test_targets"] for client in clients)
     checkpoint = torch.load(output / "best_model.pt", weights_only=True)
-    assert 0 <= checkpoint["round"] == results["selected_round"] <= settings.num_server_rounds
+    assert 1 <= checkpoint["round"] == results["selected_round"] <= settings.num_server_rounds
     assert checkpoint["hidden_size"] == 8
     assert checkpoint["model"]["name"] == model
     if model == "flowstate-r1":
         assert len(checkpoint["model"]["revision"]) == 40
         assert set(checkpoint["model_state_dict"]) == {"adapter.proj.lora_A", "adapter.proj.lora_B"}
     metrics = pd.read_csv(output / "round_metrics.csv")
-    assert metrics["split"].tolist() == ["validation", "train", "validation", "train", "validation", "test"]
+    assert metrics["split"].tolist() == ["train", "validation", "train", "validation", "test"]
     test = pd.read_csv(output / "station_metrics.csv").query("split == 'test'")
     assert test.station.tolist() == [client["station"] for client in clients]
     if model == "nlinear":
@@ -77,11 +77,11 @@ def test_flower_tests_once_with_weights_from_best_validation_round(prepared, tmp
     output = run_server(grid, settings)
     assert [(split, stage) for split, stage, _ in evaluations] == [
         (split, stage)
-        for split, stage in (("validation", 0), ("validation", 1), ("validation", 2), ("test", 1))
+        for split, stage in (("validation", 1), ("validation", 2), ("test", 1))
         for _ in range(count)
     ]
-    expected = evaluations[count][2]
-    last = evaluations[2 * count][2]
+    expected = evaluations[0][2]
+    last = evaluations[count][2]
     assert any(not torch.equal(expected[key], last[key]) for key in expected)
     checkpoint = torch.load(output / "best_model.pt", weights_only=True)
     result = json.loads((output / "test_metrics.json").read_text())
@@ -451,7 +451,7 @@ def test_foundation_algorithms_complete_flower_rounds_and_checkpoint_history(
     path, manifest = global_prepared
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), model=model,
                            adaptation=algorithm, lora_targets="proj", batch_size=32,
-                           num_server_rounds=2, fair_iterations=5, mlflow_tracking_uri="disabled")
+                            num_server_rounds=2, arrival_period_hours=48, fair_iterations=5, mlflow_tracking_uri="disabled")
     output = run_server(flower_grid(settings, len(manifest["clients"])), settings)
     result = json.loads((output / "test_metrics.json").read_text())
     assert result["selection_metric"] == "validation_macro-mase"
@@ -459,9 +459,9 @@ def test_foundation_algorithms_complete_flower_rounds_and_checkpoint_history(
     checkpoint = torch.load(output / "last_model.pt", weights_only=True)
     state = checkpoint["model_state_dict"]
     if algorithm == "flora":
-        assert any(key.startswith("history.000001.") for key in state)
-        assert any(key.startswith("history.000002.") for key in state)
-        assert state["history.000001.proj.lora_A"].shape[0] == 2 * settings.lora_rank
+        stations = pd.read_csv(output / "station_metrics.csv").query("split == 'train' and `num-examples` > 0")
+        for number, active in stations.groupby("round"):
+            assert state[f"history.{number:06d}.proj.lora_A"].shape[0] == len(active) * settings.lora_rank
     elif algorithm == "ffa-lora":
         assert not any(key.endswith("lora_A") for key in state)
         assert checkpoint["fixed_adapter_state"]
@@ -500,7 +500,7 @@ def test_effective_flower_partitions_are_stable_and_do_not_share_message_configu
 ):
     path, source = selection_prepared
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), num_server_rounds=2,
-                           mlflow_tracking_uri="disabled")
+                            round_validation_hours=6, mlflow_tracking_uri="disabled")
     grid = flower_grid(settings, len(source["clients"]))
     grid.contexts = dict(reversed(list(grid.contexts.items())))
     output = run_server(grid, settings)

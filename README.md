@@ -221,7 +221,7 @@ uv run fd-airquality simulate --num-server-rounds 2
 
 `max-train-windows` limita las ventanas distintas **por estación y época**, no el
 batch de cada actualización. Cada época vuelve a sortear del conjunto admisible
-completo; en federado, solo del bloque de la ronda. Omite el límite para recorrer
+completo; en federado, del bloque nuevo y de los bloques pendientes. Omite el límite para recorrer
 todas las ventanas en cada época. La preparación registra la cuota en el manifest,
 pero conserva el conjunto completo. Vuelve a ejecutar `prepare-backtest`
 para aplicar el cambio a datos ya preparados. También admite
@@ -479,14 +479,14 @@ Para un backtest solo de referencias zero-shot, usa
 Por fold, el modo local ajusta una sola vez cada modelo y el centralizado ajusta
 una sola vez el modelo común. Ambos tienen acceso a todo su `train` autorizado
 desde el inicio y conservan AdamW durante hasta `local-epochs` épocas, con
-parada temprana. En los informes, `round=0` y `round=1` identifican el modelo
-antes y después del ajuste, no rondas de comunicación.
+parada temprana. En los informes, `round=1` identifica el ajuste y `round=0`
+una referencia sin ajuste.
 
-En federado, la primera ronda ajusta con el histórico inicial (hasta **40
-épocas**). Las siguientes parten de los pesos globales agregados y ajustan solo
-el bloque que acaba de llegar (**10 días**, hasta **20 épocas**). Los targets
-fuera del bloque no se entrenan; las lecturas antiguas solo pueden servir de
-contexto. Si una estación no tiene ventanas nuevas, no actualiza. AdamW se
+En federado, la primera ronda intenta ajustar con el histórico inicial (hasta
+**40 épocas**). Las siguientes parten del último modelo global aceptado y
+ajustan con el bloque nuevo (**10 días**, hasta **20 épocas**) y los bloques
+pendientes de rondas omitidas o rechazadas. Las lecturas antiguas pueden servir
+de contexto. AdamW se
 reinicia cada ronda; `num-server-rounds` fija las rondas federadas, no repite
 los ajustes local ni centralizado. El siguiente fold reinicia el modelo.
 
@@ -496,10 +496,10 @@ con validación; los presupuestos de entrenamiento no son equivalentes.
 
 La configuración principal añade early stopping con paciencia y
 `ReduceLROnPlateau` en las épocas locales, con MSE observado en unidades cuadradas.
-En federado con llegadas, cada estación separa el tramo final disponible en
-su ronda como conjunto de validación para esos controles. Si un cliente no
-puede separar entrenamiento y validación, ajusta los pesos con un máximo de
-10 épocas (`round-validation-fallback-epochs`), sin parada temprana ni scheduler.
+En federado con llegadas, el tramo final de la ronda se reserva para validar.
+Si ningún cliente puede entrenar y validar, se omite el ajuste y se conservan
+los datos pendientes. Tras aceptar el primer candidato entrenado, se exige que
+los siguientes mejoren al vigente en las mismas ventanas de validación.
 Consulta [muestreo, padding, folds y controles de
 entrenamiento](TRAINING_CONTROLS.md) para las reglas y opciones.
 
@@ -829,7 +829,8 @@ Cada simulación escribe un directorio nuevo bajo `reports/federated/`:
 - `runtime_manifest.json`: panel efectivo cuando hay descartes, sin copiar ni modificar los NPZ.
 - `round_metrics.csv`: métricas y diagnósticos agregados por ronda.
 - `station_metrics.csv`: auditoría local del soporte y de la agregación temporal.
-- `best_model.pt`: pesos elegidos por la métrica de validación declarada; puede ser la ronda cero.
+- `best_model.pt`: pesos usados para test; corresponden al ajuste seleccionado o al modelo global vigente.
+  La ronda cero se reserva para referencias sin ajuste.
 - `last_model.pt`: pesos de la última ronda de entrenamiento.
 - `test_metrics.json`: evaluación final agregada del checkpoint elegido por validación.
 - `mlflow.json`: URI, experimento e ID de seguimiento, salvo que esté desactivado.

@@ -61,7 +61,7 @@ def test_actual_epoch_loop_stops_reduces_lr_and_preserves_aggregation_counts(mon
     data = TensorDataset(torch.ones(5, 1), torch.tensor([[0.], [1.], [2.], [3.], [float("nan")]]))
     # The generic dataset has one row with no observed target.
     model = torch.nn.Linear(1, 1)
-    scores = iter([10., 9., 9., 9., 9.])
+    scores = iter([9., 10., 10., 10.])
     states = []
 
     def monitor(model, *_):
@@ -76,7 +76,7 @@ def test_actual_epoch_loop_stops_reduces_lr_and_preserves_aggregation_counts(mon
     assert metrics["num-targets"] == 4
     assert metrics["learning-rate-reductions"] == 3
     assert metrics["learning-rate-final"] == settings.learning_rate / 8
-    for key, expected in states[1].items():
+    for key, expected in states[0].items():
         torch.testing.assert_close(model.state_dict()[key], expected)
 
 
@@ -167,37 +167,52 @@ def test_federated_validation_extends_only_within_the_round(arrival_raw, tmp_pat
     assert train.target_time_bounds()[1] < lower.value
 
 
-@pytest.mark.parametrize(("cap", "expected_epochs"), [(10, 10), (3, 3), (20, 12)])
-def test_federated_fallback_limits_epochs_without_separate_validation(
-    arrival_raw, tmp_path, flower_grid, cap, expected_epochs,
-):
+def test_federated_round_without_validation_waits_and_retries_pending_data(arrival_raw, tmp_path, flower_grid):
     raw, config = arrival_raw
-    source = raw / "a" / "PM25.csv"
-    frame = pd.read_csv(source, index_col=0, parse_dates=True)
-    frame.loc[(frame.index >= "2025-01-07") & (frame.index < "2025-01-08")] = np.nan
-    frame.to_csv(source)
+    for source in raw.glob("*/*.csv"):
+        frame = pd.read_csv(source, index_col=0, parse_dates=True)
+        frame.loc[(frame.index >= "2025-01-07 18:00") & (frame.index < "2025-01-08")] = np.nan
+        if source.parent.name == "a":
+            frame.loc[(frame.index >= "2025-01-06 18:00") & (frame.index < "2025-01-07")] = np.nan
+        frame.to_csv(source)
     path = prepare(raw, tmp_path / "prepared", "PM25", config)
     settings = RunSettings(
         manifest=str(path), output_dir=str(tmp_path / "runs"), model="mlp", hidden_size=8, batch_size=64,
-        num_server_rounds=2, local_epochs=12, round_validation_hours=24,
-        arrival_period_hours=24, round_validation_fallback_epochs=cap, mlflow_tracking_uri="disabled",
+        num_server_rounds=3, local_epochs=2, round_validation_hours=6,
+        arrival_period_hours=24, mlflow_tracking_uri="disabled",
     )
-    # The second block is as short as the validation interval. Its windows
-    # must still be available to train, without recycling the previous split.
-    output = run_server(flower_grid(settings, 2), settings)
+    grid = flower_grid(settings, 2)
+    output = run_server(grid, settings)
+    decisions = pd.read_csv(output / "round_metrics.csv").query("split == 'round-selection'")
+    assert decisions["trained"].tolist() == [1, 0, 1]
+    assert decisions["validation-stations"].tolist() == [1, 0, 2]
+    assert not any(kind == "train" and request["server-round"] == 2 for kind, request in grid.requests)
     training = pd.read_csv(output / "station_metrics.csv").query("split == 'train'")
-    initial = training.loc[training["round"] == 1].set_index("station")
+    initial = training.query("round == 1").set_index("station")
     assert initial.loc["b", "round-validation-windows"] > 0
-    assert initial.loc["a", "round-validation-fallback"] == 1
-    assert initial.loc["a", "epochs-completed"] == expected_epochs
-    fallback = training.loc[training["round"] == 2]
-    assert len(fallback) == 2
-    assert fallback["round-validation-fallback"].eq(1).all()
-    assert fallback["round-validation-windows"].eq(0).all()
-    assert fallback["epochs-completed"].eq(expected_epochs).all()
-    assert fallback["early-stopped"].eq(0).all()
-    assert fallback["learning-rate-reductions"].eq(0).all()
-    assert fallback["train-last-target-ns"].gt(fallback["available-from-ns"]).all()
+    assert initial.loc["a", "epochs-completed"] == 0
+    retry = training.query("round == 3").set_index("station")
+    assert retry["epochs-completed"].eq(2).all()
+    assert retry["train-last-target-ns"].lt(pd.Timestamp("2025-01-08 18:00").value).all()
+    assert retry.loc["a", "train-first-target-ns"] < pd.Timestamp("2025-01-07").value
+    assert pd.Timestamp("2025-01-07").value <= retry.loc["b", "train-first-target-ns"] < pd.Timestamp("2025-01-08").value
+
+
+def test_federated_never_tests_initial_checkpoint_when_all_rounds_abstain(arrival_raw, tmp_path, flower_grid):
+    raw, config = arrival_raw
+    for source in raw.glob("*/*.csv"):
+        frame = pd.read_csv(source, index_col=0, parse_dates=True)
+        for cutoff in pd.date_range("2025-01-07", "2025-01-09", freq="D"):
+            frame.loc[(frame.index >= cutoff - pd.Timedelta(hours=6)) & (frame.index < cutoff)] = np.nan
+        frame.to_csv(source)
+    path = prepare(raw, tmp_path / "prepared", "PM25", config)
+    settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), num_server_rounds=3,
+                           round_validation_hours=6, mlflow_tracking_uri="disabled")
+    grid = flower_grid(settings, 2)
+    with pytest.raises(ValueError, match="no hay un modelo ajustado"):
+        run_server(grid, settings)
+    assert {config["split"] for _, config in grid.requests} == {"round-support"}
+    assert not list((tmp_path / "runs").rglob("best_model.pt"))
 
 
 @pytest.mark.parametrize("padding", ["none", "both"])
@@ -251,10 +266,10 @@ def test_training_paths_apply_patience_lr_and_preserve_all_arrivals(
         "centralized": [1], "local": [1, 1], "federated": [1, 1, 2, 2, 3, 3],
     }[mode]
     assert train["early-stopped"].gt(0).all()
-    assert train["epochs-completed"].eq(2).all()
+    assert train["epochs-completed"].eq(3).all()
     assert train["learning-rate-reductions"].eq(2).all()
     assert train["num-examples"].eq(10 if mode == "centralized" else 5).all()
-    assert train["replacement-window-occurrences"].eq(12 if mode == "centralized" else 6).all()
+    assert train["replacement-window-occurrences"].eq(18 if mode == "centralized" else 9).all()
     if mode == "federated":
         geometry = json.loads(path.read_text())["geometry"]
         for number, rows in train.groupby("round"):

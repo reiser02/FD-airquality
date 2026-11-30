@@ -115,7 +115,7 @@ def test_cpu_run_metadata_never_initializes_cuda_or_cudnn(prepared, tmp_path, mo
     assert "gpus" not in hardware
     assert run["arrival_protocol"]["period_hours"] == 0
     assert run["arrival_protocol"]["training_targets"] == "full_fold_training"
-    assert run["arrival_protocol"]["validation"] == "before_and_after_fit"
+    assert run["arrival_protocol"]["validation"] == "after_fit"
 
 
 @pytest.mark.parametrize("directory,expected", [

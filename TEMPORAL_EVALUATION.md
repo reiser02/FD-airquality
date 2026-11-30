@@ -160,11 +160,10 @@ ventanas de todas las estaciones; federado crea un estado global nuevo.
 trazabilidad: **ninguno inicializa otro fold**. Se ha eliminado también la opción
 de pasar un checkpoint entrenado como inicialización de una ejecución.
 
-Solo dentro del fold federado se conservan los pesos entre rondas mientras llegan
-datos. El único comportamiento **entre rondas**, no entre folds, es utilizar
-solo el bloque nuevo de targets en cada ronda,
-sin volver a entrenar con los bloques anteriores. La historia de contexto puede
-preceder al primer target de ajuste. Esto no cambia `train-history = "expanding"`:
+Dentro del fold federado se conserva el último modelo global aceptado. La siguiente
+ronda intenta ajustarlo con el bloque nuevo y los bloques pendientes de rondas
+omitidas o rechazadas. La historia de contexto puede preceder al primer target de
+ajuste. Esto no cambia `train-history = "expanding"`:
 cada fold sigue teniendo un histórico autorizado mayor, pero un modelo nuevo.
 
 ```toml
@@ -294,21 +293,21 @@ del tamaño configurado. No se fijan
 cantidades iguales de ventanas por cliente, porque la disponibilidad puede variar.
 
 ```text
-Ronda 1: pesos iniciales  → ajustar bloque A       → agregar → pesos 1
-Ronda 2: pesos 1          → ajustar solo bloque B  → agregar → pesos 2
-Ronda 3: pesos 2          → ajustar solo bloque C  → agregar → pesos 3
+Ronda 1: pesos iniciales  → ajustar bloque A       → agregar → aceptar pesos 1
+Ronda 2: pesos 1          → ajustar bloque B       → agregar → si no mejora, conservar pesos 1
+Ronda 3: pesos 1          → ajustar bloques B y C  → agregar → aceptar solo si mejora
 ```
 
-**No se ajusta A+B en la ronda 2 ni A+B+C en la ronda 3.** El servidor envía los
-pesos globales agregados de la ronda anterior, no una inicialización nueva. AdamW
-sí se reinicia en cada ronda, como antes.
+Una aceptación consume el conjunto de bloques pendientes de los clientes activos.
+Las reservas usadas para validar quedan excluidas de los objetivos de ajuste aun
+si se reintenta su bloque. AdamW se reinicia en cada ronda.
 
 El contexto puede reutilizar observaciones antiguas: no son targets de ajuste
 ni etiquetas de reconstrucción en esa ronda. Con `window-padding="none"`, el horizonte completo debe quedar
 dentro de su bloque y haber llegado, incluso si su último target está ausente.
 Con `right` o `both`, puede prolongarse a la derecha, pero solo se supervisan
 sus posiciones dentro del bloque y anteriores al corte; las demás quedan NaN.
-Nunca se retrocede a targets del bloque anterior. Un bloque más corto que el
+Los horizontes conservan los cortes de cada bloque pendiente. Un bloque más corto que el
 horizonte puede aportar una ventana parcial si alcanza los mínimos observados;
 si no los alcanza queda sin ventanas. No se borran timestamps ni se añaden
 etiquetas artificiales. El dataset se trunca físicamente al prefijo llegado y
@@ -318,8 +317,7 @@ un conjunto de validación en la ronda.
 No existe un selector de histórico dentro del fold. Se han eliminado
 `arrival-history` y `arrival-history-hours` de Python, CLI, TOML y Flower.
 Las configuraciones antiguas que los incluyan se rechazan: deben retirar esas
-claves, no sustituirlas por otro valor. `new-only` solo se conserva como etiqueta
-descriptiva del protocolo en los informes, no como una opción configurable.
+claves, no sustituirlas por otro valor.
 Esto no elimina `train-history = expanding | sliding`, que controla los datos
 autorizados **entre folds**.
 
@@ -329,23 +327,24 @@ cada bloque. La cuota de cada época se aplica después del corte y el filtro
 de disponibilidad. Se registran ventanas admisibles, sorteadas por época y
 distintas visitadas entre todas las épocas de la ronda.
 Dentro de un bloque, las ventanas pueden solaparse y se puede hacer más de una
-época. Con el TOML principal el lote corto no se rellena. No se repiten los
-bloques de targets entre rondas.
+época. Con el TOML principal el lote corto no se rellena.
 Las ausencias pueden hacer que lleguen horas sin nuevas ventanas admisibles.
 
-El servidor envía los extremos del bloque y comprueba el intervalo devuelto:
+El servidor autoriza los bloques pendientes y comprueba el intervalo devuelto:
 `available-from-ns`, cuando hay límite inferior, `available-through-ns`,
 `train-first-target-ns` y `train-last-target-ns`. Rechaza targets anteriores al
-bloque o todavía no llegados. El último extremo describe la última posición
+conjunto autorizado o todavía no llegados. El último extremo describe la última posición
 real autorizada, no el final nominal del horizonte con padding.
 Se registran ventanas, targets observados,
 exclusiones de disponibilidad y clientes inactivos por ronda. Los clientes
 inactivos no influyen en los pesos. La validación completa
 del fold no se consulta hasta terminar su flujo de entrenamiento; en este modo
 no se hace early stopping con validación futura durante las llegadas.
-El control de épocas locales utiliza una reserva causal del prefijo inicial,
-excluida de gradientes y del ajuste del scaler fijo. Si faltan observaciones, se
-puede ampliar hacia atrás hasta `round-validation-max-hours`. No cancela rondas posteriores.
+Cada ronda valida sobre una reserva causal del bloque nuevo (o del prefijo
+inicial), excluida de gradientes. Si faltan observaciones, se puede ampliar
+hacia atrás dentro del mismo bloque hasta `round-validation-max-hours`.
+Cuando no hay soporte para entrenar y validar, se omite ese ajuste y se mantiene
+el calendario de llegadas.
 Consulta [los controles de entrenamiento](TRAINING_CONTROLS.md).
 
 `arrival-period-hours = 0` desactiva expresamente la simulación dentro del fold.
@@ -356,8 +355,8 @@ inventan: el contrato actual supone disponibilidad de la hora completada.
 
 Esta política de bloques solo se aplica al entrenamiento federado. Local y
 centralizado tienen todo su entrenamiento autorizado disponible desde el inicio:
-un ajuste por modelo y fold, con hasta `local-epochs` épocas. Se compara el
-estado inicial con el ajustado mediante validación antes de acceder a test.
+un ajuste por modelo y fold, con hasta `local-epochs` épocas. El test usa un
+checkpoint entrenado; zero-shot es un candidato aparte.
 
 ## MASE y RMSSE
 

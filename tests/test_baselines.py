@@ -46,13 +46,12 @@ def test_classical_baselines_write_test_metrics_and_checkpoints(prepared, tmp_pa
         names = ["best_model.pt"]
     for name, stage in zip(names, stages, strict=True):
         checkpoint = torch.load(output / name, weights_only=True)
-        assert checkpoint["round"] == stage and stage in {0, 1}
+        assert checkpoint["round"] == stage == 1
         assert checkpoint["model"]["name"] == model
 
 
-@pytest.mark.parametrize("selected_step", [0, 1])
-def test_centralized_fits_full_fold_once_and_restores_validation_winner(
-    arrival_prepared, tmp_path, monkeypatch, selected_step,
+def test_centralized_fits_full_fold_once_and_only_evaluates_trained_weights(
+    arrival_prepared, tmp_path, monkeypatch,
 ):
     from fd_airquality.baselines import evaluate_local
 
@@ -77,12 +76,7 @@ def test_centralized_fits_full_fold_once_and_restores_validation_winner(
     def evaluate(model, dataset, *args):
         stage = model.weight[0, 0].item()
         evaluations.append((dataset.split, stage))
-        metrics = evaluate_local(model, dataset, *args)
-        if dataset.split == "validation":
-            mase, rmsse = (1., 2.) if stage == selected_step else (2., 1.)
-            metrics.update({"mase": mase, "mase-sum": mase * metrics["mase-count"],
-                            "rmsse": rmsse, "rmsse-sum": rmsse * metrics["rmsse-count"]})
-        return metrics
+        return evaluate_local(model, dataset, *args)
 
     monkeypatch.setattr("fd_airquality.baselines.make_model", lambda *_: model)
     monkeypatch.setattr("fd_airquality.baselines.train_local", train)
@@ -91,13 +85,12 @@ def test_centralized_fits_full_fold_once_and_restores_validation_winner(
                                       num_server_rounds=5, arrival_period_hours=24, local_epochs=4,
                                       missing_policy="ffill", mlflow_tracking_uri="disabled"),
                           "centralized")
-    assert evaluations == ([("validation", 0)] * len(clients) + [("train", 1)]
-                           + [("validation", 1)] * len(clients) + [("test", selected_step)] * len(clients))
+    assert evaluations == [("train", 1)] + [("validation", 1)] * len(clients) + [("test", 1)] * len(clients)
     result = json.loads((output / "test_metrics.json").read_text())
     checkpoint = torch.load(output / "best_model.pt", weights_only=True)
     assert result["selection_metric"] == "validation_macro-mase"
-    assert result["selected_round"] == checkpoint["round"] == selected_step
-    torch.testing.assert_close(checkpoint["model_state_dict"]["weight"], torch.full_like(model.weight, selected_step))
+    assert result["selected_round"] == checkpoint["round"] == 1
+    torch.testing.assert_close(checkpoint["model_state_dict"]["weight"], torch.ones_like(model.weight))
     last = torch.load(output / "last_model.pt", weights_only=True)
     assert last["round"] == 1
     torch.testing.assert_close(last["model_state_dict"]["weight"], torch.ones_like(model.weight))
@@ -189,7 +182,6 @@ def test_local_cuda_keeps_only_active_station_in_gpu_and_independent_checkpoints
         calls.append((model.index, dataset.split, weight))
         count = len(dataset)
         targets = count * dataset.horizon
-        # Each station independently chooses initial or fitted weights.
         scaled_error = float(1 + abs(weight - (1, 3)[model.index]))
         return {
             "num-examples": count, "num-targets": targets,
@@ -210,15 +202,14 @@ def test_local_cuda_keeps_only_active_station_in_gpu_and_independent_checkpoints
     result = json.loads((output / "test_metrics.json").read_text())
     assert result["selection_metric"] == "station_validation_macro-mase"
     assert result["selected_round"] is None
-    assert pd.read_csv(output / "station_metrics.csv").query("split == 'test'")["round"].tolist() == [0, 1]
-    for index, (selected_step, best_weight) in enumerate(((0, 1.0), (1, 3.0))):
+    assert pd.read_csv(output / "station_metrics.csv").query("split == 'test'")["round"].tolist() == [1, 1]
+    for index, best_weight in enumerate((2., 3.)):
         assert [(split, weight) for i, split, weight in calls if i == index] == [
-            ("validation", index + 1), ("train", index + 2), ("validation", index + 2),
-            ("test", best_weight),
+            ("train", best_weight), ("validation", best_weight), ("test", best_weight),
         ]
         saved = torch.load(output / f"client_{index:03d}_best_model.pt", weights_only=True)
         assert saved["model_state_dict"]["weight"].item() == best_weight
-        assert saved["round"] == selected_step
+        assert saved["round"] == 1
 
 
 @pytest.mark.parametrize("fails", [False, True])

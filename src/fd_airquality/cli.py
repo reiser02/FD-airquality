@@ -160,7 +160,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParse
         elif field.name == "adaptation":
             options["help"] = "Método para ejecuciones individuales; zero-shot evalúa Granite sin entrenar."
         elif field.name == "round_validation_fallback_epochs":
-            options["help"] = "Tope de épocas en una ronda federada con entrenamiento y sin validación separable."
+            options["help"] = "Compatibilidad con configuraciones antiguas; las rondas sin validación no entrenan."
         for command in (simulation, baseline, backtest):
             command.add_argument(f"--{field.name.replace('_', '-')}", type=type(value), default=value,
                                  **options)

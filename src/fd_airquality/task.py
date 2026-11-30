@@ -14,7 +14,7 @@ import torch
 from torch import nn
 from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
-from fd_airquality.batching import CompleteBatchSampler, training_padding_counts
+from fd_airquality.batching import CompleteBatchSampler, WindowBlocks, training_padding_counts
 from fd_airquality.data import WindowDataset
 from fd_airquality.metrics import compute_mase, compute_rmsse
 from fd_airquality.missing import (
@@ -94,12 +94,16 @@ def train_local(
     reference = [parameter.detach().clone() for parameter in parameters] if proximal_mu else []
     grouped = isinstance(dataset, ConcatDataset)
     children = dataset.datasets if grouped else [dataset]
-    restrict_reconstruction = any(getattr(child, "arrival_lower", None) is not None
+    restrict_reconstruction = any(isinstance(child, WindowBlocks) or getattr(child, "arrival_lower", None) is not None
                                    or getattr(child, "round_validation_interval", None) is not None
                                   for child in children)
     loader_dataset = dataset
     if isinstance(model, ForecastAutoencoder) and settings.reconstruction_weight and restrict_reconstruction:
-        supervised = [ContextSupervisionDataset(child) for child in children]
+        supervised = [
+            ConcatDataset([ContextSupervisionDataset(block) for block in child.blocks.datasets])
+            if isinstance(child, WindowBlocks) else ContextSupervisionDataset(child)
+            for child in children
+        ]
         loader_dataset = ConcatDataset(supervised) if grouped else supervised[0]
     group_sizes = [len(child) for child in children] if grouped else None
     sampler = CompleteBatchSampler(
@@ -123,7 +127,6 @@ def train_local(
         if validation_data is None or not len(validation_data):
             raise ValueError("Early stopping/scheduler requieren una validación interna observada, nunca el test.")
         control = TrainingControl(model, optimizer, settings)
-        control.observe(0, training_validation_mse(model, validation_data, settings, device))
     microbatch_size = _microbatch_size(settings, device)
     optimizer_steps = 0
     window_occurrences = selected_targets = 0
@@ -256,8 +259,9 @@ def train_local(
     if hasattr(dataset, "candidate_windows"):
         metrics.update({"candidate-windows": dataset.candidate_windows,
                         "availability-excluded-windows": dataset.availability_excluded_windows})
-    if isinstance(dataset, WindowDataset) and getattr(dataset, "available_through", None) is not None:
-        first, last = dataset.target_time_bounds(dataset.starts[visited] if visited is not None else None)
+    if getattr(dataset, "available_through", None) is not None:
+        selected = visited if isinstance(dataset, WindowBlocks) or visited is None else dataset.starts[visited]
+        first, last = dataset.target_time_bounds(selected)
         metrics.update({"train-first-target-ns": first, "train-last-target-ns": last})
     if device.type == "cuda":
         metrics["peak-cuda-allocated-mib"] = torch.cuda.max_memory_allocated(device) / 1024**2
@@ -273,7 +277,8 @@ def train_local(
                 "unique-training-windows": len(child) if used is None else int(used.sum()),
             }
             if count and getattr(child, "available_through", None) is not None:
-                first, last = child.target_time_bounds(child.starts[used] if used is not None else None)
+                selected = used if isinstance(child, WindowBlocks) or used is None else child.starts[used]
+                first, last = child.target_time_bounds(selected)
                 row.update({"train-first-target-ns": first, "train-last-target-ns": last})
             group_metrics.append(row)
             offset = end

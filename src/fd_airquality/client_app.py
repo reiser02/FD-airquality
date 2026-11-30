@@ -14,7 +14,9 @@ from fd_airquality.arrival import (
     arrival_metrics,
     audit_normalization,
     normalization_artifact,
+    pending_training_view,
     round_epoch_limit,
+    round_scoring_data,
     round_validation_view,
     training_view,
 )
@@ -22,7 +24,7 @@ from fd_airquality.artifacts import source_fingerprints
 from fd_airquality.calibration import calibration_options, validation_view
 from fd_airquality.data import WindowDataset, load_client_data
 from fd_airquality.federated_adapters import tensor_bytes
-from fd_airquality.models import load_shared_state, shared_state
+from fd_airquality.models import is_zero_shot, load_shared_state, shared_state
 from fd_airquality.run_logging import RunLogging, progress_context, report_progress, run_label
 from fd_airquality.settings import GATEWAY_MODE, RunSettings
 from fd_airquality.task import configure_torch, evaluate_local, make_model, train_local
@@ -48,7 +50,7 @@ def _execute_task(message, settings, partition, training):
     gateway = settings.federation_mode == GATEWAY_MODE
     members = config["station-partitions"] if gateway else [partition]
     split = "train" if training else str(config.get("split", "validation"))
-    if not training and split not in {"validation", "test"}:
+    if not training and split not in {"validation", "test", "round-support", "round-validation"}:
         raise ValueError(f"Split no permitido: {split}")
     if not members:
         metrics = _idle_training() if training else {}
@@ -57,7 +59,7 @@ def _execute_task(message, settings, partition, training):
             metrics.update({"uplink-tensor-bytes": 0, "downlink-tensor-bytes": 0,
                             "candidate-windows": 0, "availability-excluded-windows": 0,
                              "round-validation-excluded-windows": 0, "round-validation-windows": 0,
-                             "round-validation-fallback": 0, "arrival-unobserved-windows": 0})
+                            "round-scoring-windows": 0, "arrival-unobserved-windows": 0})
         return Message(content=RecordDict({"metrics": MetricRecord(metrics)}), reply_to=message)
     log_dir = Path(config["log-dir"]) if "log-dir" in config else None
     artifacts = []
@@ -65,11 +67,21 @@ def _execute_task(message, settings, partition, training):
         manifest, artifact = load_client_data(settings.manifest, station)
         if not artifacts and source_fingerprints() != manifest["preparation_sources"]:
             raise ValueError("Cambió el código local de preparación; vuelve a ejecutar prepare.")
-        artifact = normalization_artifact(artifact, manifest["geometry"], settings)
+        progressive = (settings.arrival_period_hours and not is_zero_shot(settings)
+                       and manifest["geometry"].get("split_mode") == "global")
+        artifact = normalization_artifact(artifact, manifest["geometry"], settings,
+                                          reserve_round_validation=progressive)
         audit_normalization(artifact, settings, station, log_dir)
         artifacts.append(artifact)
     geometry = manifest["geometry"]
     round_number = int(config.get("server-round", 0))
+    if split == "round-support":
+        views, _, scoring = _progressive_data(artifacts, geometry, settings, config, partition)
+        rows = [{"num-examples": len(dataset) if dataset is not None else 0} for dataset, _ in scoring]
+        content = RecordDict()
+        metrics = {"can-train": int(any(len(view) for view in views) and any(row["num-examples"] for row in rows))}
+        return _station_reply(message, content, metrics if gateway else metrics | rows[0], rows, members,
+                              partition, gateway)
     seed = settings.seed + 100_003 * round_number + partition
     device = configure_torch(settings, seed)
     model = None
@@ -83,9 +95,9 @@ def _execute_task(message, settings, partition, training):
         # RNG for any stochastic training layers, independently of model loading.
         configure_torch(settings, seed)
         if training:
-            metrics, rows = _fit_client(model, geometry, settings, device, seed, config, artifacts)
+            metrics, rows = _fit_client(model, geometry, settings, device, seed, config, artifacts, partition)
             content = RecordDict()
-            if metrics["num-examples"] or not gateway:
+            if metrics["num-examples"] or (not gateway and "pending-rounds" not in config):
                 state = {key: value.detach().cpu() for key, value in shared_state(model).items()
                          if not key.startswith("history.")}
                 content["arrays"] = ArrayRecord(state)
@@ -93,6 +105,15 @@ def _execute_task(message, settings, partition, training):
             else:
                 metrics["uplink-tensor-bytes"] = 0
             metrics["downlink-tensor-bytes"] = downlink_bytes
+        elif split == "round-validation":
+            rows = []
+            for artifact in artifacts:
+                current = training_view(artifact, geometry, settings, round_number, reserve_validation=True)
+                dataset, scoring = round_scoring_data(artifact, geometry, settings, current)
+                rows.append({"num-examples": 0, "num-targets": 0} if dataset is None else evaluate_local(
+                    model, dataset, settings, device, scoring, geometry["seasonality"],
+                ))
+            metrics, content = ({} if gateway else rows[0]), RecordDict()
         else:
             rows = []
             for station, artifact in zip(members, artifacts, strict=True):
@@ -106,13 +127,7 @@ def _execute_task(message, settings, partition, training):
                                            geometry["seasonality"], **options))
             metrics = {} if gateway else rows[0]
             content = RecordDict()
-        if gateway:
-            metrics["num-stations"] = len(members)
-            for station, row in zip(members, rows, strict=True):
-                content[f"station-{station}"] = MetricRecord(row | {"partition-id": station})
-        metrics["partition-id"] = partition
-        content["metrics"] = MetricRecord(metrics)
-        return Message(content=content, reply_to=message)
+        return _station_reply(message, content, metrics, rows, members, partition, gateway)
     finally:
         # Ray reuses actors. Offload even if an error's traceback still owns the
         # model; otherwise collect PatchTST's bound-method cycle before empty_cache.
@@ -128,6 +143,16 @@ def _execute_task(message, settings, partition, training):
                                 f"reserved_mib={torch.cuda.memory_reserved(device) / 1024**2:.1f}")
 
 
+def _station_reply(message, content, metrics, rows, members, partition, gateway):
+    if gateway:
+        metrics["num-stations"] = len(members)
+        for station, row in zip(members, rows, strict=True):
+            content[f"station-{station}"] = MetricRecord(row | {"partition-id": station})
+    metrics["partition-id"] = partition
+    content["metrics"] = MetricRecord(metrics)
+    return Message(content=content, reply_to=message)
+
+
 def _idle_training() -> dict:
     return {
         "num-examples": 0, "num-targets": 0, "train-mse-normalized": 0.,
@@ -140,49 +165,58 @@ def _idle_training() -> dict:
     }
 
 
-def _fit_client(model, geometry, settings, device, seed, config, artifacts):
+def _progressive_data(artifacts, geometry, settings, config, partition):
+    first_round = config["pending-rounds"][partition]
+    views, current = zip(*(pending_training_view(
+        artifact, geometry, settings, first_round, config["server-round"], config["reserved-rounds"],
+    ) for artifact in artifacts), strict=True)
+    scoring = [round_scoring_data(artifact, geometry, settings, block)
+               for artifact, block in zip(artifacts, current, strict=True)]
+    return views, current, scoring
+
+
+def _fit_client(model, geometry, settings, device, seed, config, artifacts, partition):
     gateway = settings.federation_mode == GATEWAY_MODE
     round_number = int(config.get("server-round", 0))
-    views = [training_view(artifact, geometry, settings, round_number) for artifact in artifacts]
-    dataset = ConcatDataset(views) if gateway else views[0]
     update = replace(settings, local_epochs=round_epoch_limit(geometry, settings, round_number))
+    progressive = "pending-rounds" in config
+    if progressive:
+        views, current, scoring = _progressive_data(artifacts, geometry, settings, config, partition)
+        validation = [dataset for dataset, _ in scoring if dataset is not None]
+        diagnostics = [arrival_metrics(view, block) for view, block in zip(views, current, strict=True)]
+        for diagnostic, (held_out, _) in zip(diagnostics, scoring, strict=True):
+            diagnostic["round-scoring-windows"] = len(held_out) if held_out is not None else 0
+    else:
+        views = [training_view(artifact, geometry, settings, round_number) for artifact in artifacts]
+        validation = [held_out for artifact, view in zip(artifacts, views, strict=True)
+                      if controls_enabled(update) and len(view)
+                      and (held_out := round_validation_view(artifact, geometry, settings, view)) is not None]
+        diagnostics = [arrival_metrics(view) for view in views]
+    dataset = ConcatDataset(views) if gateway else views[0]
     rows, options = [], {}
-    fallback = False
-    if len(dataset) and controls_enabled(update):
-        validation = [
-            held_out for artifact, view in zip(artifacts, views, strict=True)
-            if len(view) and (held_out := round_validation_view(artifact, geometry, settings, view)) is not None
-        ]
-        if validation:
-            options["validation_data"] = ConcatDataset(validation) if gateway else validation[0]
-        else:
-            fallback = True
-            update = replace(update, local_epochs=min(update.local_epochs, update.round_validation_fallback_epochs),
-                             early_stopping=0, lr_scheduler="none")
-            report_progress("training-validation", f"Sin conjunto de validación separado; épocas={update.local_epochs}.")
+    active = bool(len(dataset) and validation) if progressive else bool(len(dataset))
+    if active and controls_enabled(update) and validation:
+        options["validation_data"] = ConcatDataset(validation) if gateway else validation[0]
     if gateway:
         options["group_metrics"] = rows
     metrics = train_local(
         model, dataset, update, device, seed, proximal_mu=float(config.get("proximal-mu", 0.0)),
         max_train_windows=geometry.get("max_train_windows"), **options,
-    ) if len(dataset) else _idle_training()
-    diagnostics = [arrival_metrics(view) for view in views]
+    ) if active else _idle_training()
     for diagnostic in diagnostics:
         if config.get("available-through-ns") != diagnostic.get("available-through-ns"):
             raise ValueError("El reloj de llegada del cliente no coincide con el del servidor.")
-        if config.get("available-from-ns") != diagnostic.get("available-from-ns"):
+        if not progressive and config.get("available-from-ns") != diagnostic.get("available-from-ns"):
             raise ValueError("El bloque de llegada del cliente no coincide con el del servidor.")
-    metrics["idle-client"] = int(not len(dataset))
-    metrics["round-validation-fallback"] = int(fallback)
+    metrics["idle-client"] = int(not active)
     if gateway:
         if not rows:
             rows = [_idle_training() for _ in views]
         for row, diagnostic in zip(rows, diagnostics, strict=True):
             row.update(diagnostic)
         for key in ("candidate-windows", "availability-excluded-windows", "round-validation-windows",
-                    "round-validation-excluded-windows",
-                    "arrival-unobserved-windows"):
-            metrics[key] = sum(row[key] for row in diagnostics)
+                     "round-validation-excluded-windows", "arrival-unobserved-windows", "round-scoring-windows"):
+            metrics[key] = sum(row.get(key, 0) for row in diagnostics)
     else:
         metrics.update(diagnostics[0])
     return metrics, rows

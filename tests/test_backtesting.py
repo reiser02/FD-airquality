@@ -406,7 +406,7 @@ def test_flora_history_restarts_at_each_fold(temporal_family, tmp_path, in_proce
     path = prepare_backtest(raw, tmp_path / "prepared", "PM25", geometry, folds=2, min_stations=2)
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), model="flowstate-r1",
                             lora_targets="proj", missing_policy="ffill", batch_size=8,
-                            num_server_rounds=2, mlflow_tracking_uri="disabled")
+                            num_server_rounds=2, round_validation_hours=6, mlflow_tracking_uri="disabled")
     output = run_backtest(settings, ["flowstate-r1"], ["federated"], adaptations=["flora"])
     progress = json.loads((output / "backtest.json").read_text())
     assert [entry["fold"] for entry in progress["results"]] == [1, 2]

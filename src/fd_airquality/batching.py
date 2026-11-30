@@ -6,9 +6,35 @@ from collections.abc import Sequence
 
 import numpy as np
 import torch
-from torch.utils.data import ConcatDataset, Sampler
+from torch.utils.data import ConcatDataset, Dataset, Sampler
 
 from fd_airquality.data import WindowDataset
+
+
+class WindowBlocks(Dataset):
+    """One station's pending blocks share a quota, but keep their separate target cutoffs."""
+
+    def __init__(self, blocks):
+        self.blocks = ConcatDataset(blocks)
+        self.available_through = blocks[-1].available_through
+        self.arrival_lower = blocks[0].arrival_lower
+
+    def __len__(self):
+        return len(self.blocks)
+
+    def __getitem__(self, index):
+        return self.blocks[index]
+
+    def target_time_bounds(self, selected_mask=None):
+        bounds = []
+        offset = 0
+        for block in self.blocks.datasets:
+            end = offset + len(block)
+            starts = block.starts if selected_mask is None else block.starts[selected_mask[offset:end]]
+            if len(starts):
+                bounds.append(block.target_time_bounds(starts))
+            offset = end
+        return bounds[0][0], bounds[-1][1]
 
 
 class CompleteBatchSampler(Sampler[list[int]]):
@@ -66,6 +92,8 @@ def training_padding_counts(dataset, selected_mask: np.ndarray | None = None) ->
     """Virtual slots in the union of windows visited, never in repeated draws."""
     if isinstance(dataset, WindowDataset):
         return dataset.padding_counts(dataset.starts[selected_mask] if selected_mask is not None else None)
+    if isinstance(dataset, WindowBlocks):
+        return training_padding_counts(dataset.blocks, selected_mask)
     if isinstance(dataset, ConcatDataset):
         context = targets = offset = 0
         for child in dataset.datasets:
