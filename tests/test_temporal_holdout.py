@@ -86,10 +86,11 @@ def test_development_does_not_score_holdout_and_final_uses_only_frozen_selection
     assert recipe["seeds"] == [42, 43]
     assert recipe["fold_initialization"] == "fresh"
     assert "last_runs" not in recipe
+    assert not list(development.rglob("*last_model.pt"))
     # Final evaluation must not even need the trained development checkpoints.
     for checkpoint in development.rglob("*model.pt"):
         checkpoint.write_bytes(b"not reusable")
-    final = run_backtest(replace(settings, output_dir=str(tmp_path / "final")),
+    final = run_backtest(replace(settings, output_dir=str(tmp_path / "final"), save_last_model=1),
                          ["nhits"], ["local"], stage="final", selection=selection)
     frame = pd.read_csv(final / "temporal_comparison.csv")
     assert set(frame.fold) == {3} and frame.final_holdout.all()
@@ -103,6 +104,7 @@ def test_development_does_not_score_holdout_and_final_uses_only_frozen_selection
         metadata = json.loads((Path(run_path) / "run.json").read_text())
         assert "initial_checkpoint" not in metadata["settings"]
         assert metadata["initialization"]["fold"] == "fresh"
+        assert list(Path(run_path).glob("*last_model.pt"))
         assert "crps" in json.loads((Path(run_path) / "test_metrics.json").read_text())["test"]
     with pytest.raises(ValueError, match="ya fue consultado"):
         run_backtest(settings, ["mlp"], ["local"], stage="final", selection=selection)

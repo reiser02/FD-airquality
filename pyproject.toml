@@ -84,6 +84,7 @@ flowstate-scale-factor = 1.0
 mlflow-tracking-uri = ""
 mlflow-experiment = "fd-airquality"
 mlflow-log-models = 1
+save-last-model = 1
 adaptation = "auto"
 lora-rank = 4
 lora-alpha = 8.0

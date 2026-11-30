@@ -156,10 +156,8 @@ flowstate-scale-factor = 1.0
 # URI de MLflow; vacío crea/usa una base SQLite local junto a la carpeta de informes.
 # El valor "disabled" desactiva el tracking.
 mlflow-tracking-uri = ""
-# Nombre del experimento donde MLflow agrupa las ejecuciones.
-mlflow-experiment = "fd-airquality"
-# 1 registra los checkpoints .pt como artefactos de MLflow; 0 no los registra.
-mlflow-log-models = 1
+# Los comandos individuales usan el experimento "fd-airquality", guardan el
+# último checkpoint y publican los pesos en MLflow por defecto.
 # Adaptación predeterminada: auto entrena completo los modelos clásicos y aplica LoRA a Granite.
 # Para Granite: "lora", "ffa-lora", "flora", "lora-fair" y "zero-shot" (sin entrenamiento).
 # "flora" y "lora-fair" requieren modo federado con FedAvg. La matriz usa [backtest].adaptations.
@@ -278,6 +276,12 @@ mode = "local"
 [backtest]
 # Directorio base; cada backtest se guarda en una subcarpeta con fecha y hora.
 output-dir = "reports/backtests"
+# Experimento separado; sus artefactos nuevos quedan junto al SQLite, fuera de las ejecuciones.
+mlflow-experiment = "fd-airquality-backtests"
+# 1 sube los checkpoints a MLflow; 0 registra métricas sin duplicar pesos.
+mlflow-log-models = 0
+# 1 guarda también el último estado de entrenamiento; 0 conserva solo el elegido para test.
+save-last-model = 0
 # Genera PNG/PDF y publica un único run resumen con estadísticas semanales.
 weekly-leaderboard = true
 # "evaluation" evalúa todos los folds sin elegir configuración.

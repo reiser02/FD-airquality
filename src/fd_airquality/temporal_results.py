@@ -13,7 +13,7 @@ from fd_airquality.settings import ZERO_SHOT
 
 OPERATIONAL_SETTINGS = {
     "seed", "manifest", "output_dir", "mlflow_tracking_uri",
-    "mlflow_experiment", "mlflow_log_models", "heartbeat_seconds", "log_level",
+    "mlflow_experiment", "mlflow_log_models", "save_last_model", "heartbeat_seconds", "log_level",
     "gateway_topology", "gateway_num_clients", "gateway_seed",
 }
 

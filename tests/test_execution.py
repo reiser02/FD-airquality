@@ -243,6 +243,9 @@ def test_single_fold_backtest_cli_keeps_the_matrix_and_uses_isolated_processes(
     fold, = family_data["folds"]
     manifest = read_manifest(fold["manifest"])
     count = len(manifest["clients"])
+    client = MlflowClient(tracking_uri=mlflow_uri)
+    historical = (tmp_path / "matrix" / "backtest_20261126_194845" / "mlflow-artifacts").as_uri()
+    old_experiment = client.create_experiment("fd-airquality", artifact_location=historical)
     # Both logical slots hide CUDA but have distinct values; check propagation to the children.
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     monkeypatch.setattr("fd_airquality.execution.usable_gpu_slots", lambda _: ["", "-1,-1"])
@@ -289,10 +292,15 @@ def test_single_fold_backtest_cli_keeps_the_matrix_and_uses_isolated_processes(
         assert "epoch=1/1" in Path(row["log"]).read_text()
         assert "Run completed" in (run / "run.log").read_text()
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "-1"
-    assert "mode-completed" in (root / "fold.log").read_text()
+    fold_log = (root / "fold.log").read_text()
+    assert "mode-completed" in fold_log and "mode-completed" not in log
+    assert "epoch=1/1" not in fold_log and "epoch=1/1" not in log
+    assert len(list(backtest.rglob("*best_model.pt"))) == 2 * (count + 1)
+    assert not list(backtest.rglob("*last_model.pt"))
 
-    client = MlflowClient(tracking_uri=mlflow_uri)
-    experiment = client.get_experiment_by_name("fd-airquality")
+    assert client.get_experiment(old_experiment).artifact_location == historical
+    experiment = client.get_experiment_by_name("fd-airquality-backtests")
+    assert experiment.artifact_location == (tmp_path / "mlflow-artifacts").as_uri()
     runs = client.search_runs([experiment.experiment_id])
     assert len(runs) == len(rows)
     assert all(run.info.status == "FINISHED" for run in runs)
@@ -303,4 +311,7 @@ def test_single_fold_backtest_cli_keeps_the_matrix_and_uses_isolated_processes(
     assert all("case_" not in run.info.run_name and run.info.run_name.endswith(f"{label} | fold 1") for run in runs)
     filtered = client.search_runs([experiment.experiment_id], filter_string=f"tags.backtest = '{label}'")
     assert {run.info.run_id for run in filtered} == {run.info.run_id for run in runs}
-    assert all("run.log" in {artifact.path for artifact in client.list_artifacts(run.info.run_id)} for run in runs)
+    for run in runs:
+        artifacts = {artifact.path for artifact in client.list_artifacts(run.info.run_id)}
+        assert "run.log" in artifacts and "checkpoints" not in artifacts
+        assert "test/macro-mase" in run.data.metrics

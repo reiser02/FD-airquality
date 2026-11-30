@@ -444,7 +444,7 @@ def _run_fold(settings: RunSettings, plan: list[dict], max_parallel_models: int 
 
     root = Path(settings.output_dir)
     with RunLogging(root, f"backtest {root.name}", filename="fold.log", level=settings.log_level,
-                    heartbeat_seconds=settings.heartbeat_seconds) as progress_log:
+                    heartbeat_seconds=settings.heartbeat_seconds, summary=True) as progress_log:
         settings, manifest = prepare_runtime_panel(settings, root)
         for case in plan:
             current = replace(settings, **{key: value for key, value in case.items() if key != "mode"})
@@ -461,7 +461,7 @@ def _run_fold(settings: RunSettings, plan: list[dict], max_parallel_models: int 
                 model_metadata(manifest["geometry"], current)
                 checked.add(key)
         report_progress("tracking", "initializing MLflow before concurrent candidates")
-        initialize_tracking(settings, root.parent / "mlflow-artifacts")
+        initialize_tracking(settings)
         paths = execute_plan(settings, plan, root,
                              max_parallel_models=max_parallel_models, baseline=run_baseline,
                              launch=launch_simulation, progress_log=progress_log)
@@ -492,6 +492,7 @@ def run_backtest(settings: RunSettings, models: list[str], modes: list[str], *, 
         raise ValueError("stage debe ser evaluation, development, final o all (exploratorio).")
     if stage in {"development", "final"} and len(family["folds"]) < 2:
         raise ValueError("La separación desarrollo/holdout requiere al menos dos folds.")
+    settings = settings.with_storage_defaults(backtest=True)
     recipe = None
     source_hash = file_digest(Path(settings.manifest))
     if stage == "final":
@@ -520,6 +521,8 @@ def run_backtest(settings: RunSettings, models: list[str], modes: list[str], *, 
             raise ValueError("El modo congelado no coincide con el desarrollo.")
         settings = RunSettings(**(recipe["settings"] | {
             "manifest": settings.manifest, "output_dir": settings.output_dir,
+            "mlflow_experiment": settings.mlflow_experiment, "mlflow_log_models": settings.mlflow_log_models,
+            "save_last_model": settings.save_last_model,
         }))
         models, modes = [settings.model], [recipe["mode"]]
         adaptations = [settings.adaptation] if settings.adaptation in GRANITE_ADAPTATIONS else None
@@ -542,7 +545,7 @@ def run_backtest(settings: RunSettings, models: list[str], modes: list[str], *, 
                 raise ValueError("Cambió la topología congelada desde el desarrollo.")
         settings = replace(settings, gateway_topology=str(path))
     with RunLogging(root, f"backtest {stage}", filename="backtest.log", level=settings.log_level,
-                    heartbeat_seconds=settings.heartbeat_seconds) as log:
+                    heartbeat_seconds=settings.heartbeat_seconds, summary=True) as log:
         report_progress("backtest", f"manifest={settings.manifest}; "
                         f"{len(family['folds'])} folds preparados; {len(plan)} candidatos por fold.")
         return _run_prepared_backtest(

@@ -87,6 +87,7 @@ class Recorder:
 def run_baseline(settings: RunSettings, mode: str) -> Path:
     if mode not in BASELINE_MODES:
         raise ValueError("El baseline debe ser local o centralized.")
+    settings = settings.with_storage_defaults()
     validate_run_mode(settings, mode)
     manifest = read_manifest(settings.manifest)
     geometry = manifest["geometry"]
@@ -227,8 +228,10 @@ def _fit(settings, mode, manifest, artifacts, datasets, output, tracker, *, trai
     validate_checkpoint(fit_step, "fitted" if train else "reference")
 
     for index, model in enumerate(models):
-        last_filename = f"client_{index:03d}_last_model.pt" if independent else "last_model.pt"
-        torch.save(checkpoint_payload(geometry, settings, _copy_state(model), fit_step, state_role="training"), output / last_filename)
+        if settings.save_last_model:
+            last_filename = f"client_{index:03d}_last_model.pt" if independent else "last_model.pt"
+            torch.save(checkpoint_payload(geometry, settings, _copy_state(model), fit_step, state_role="training"),
+                       output / last_filename)
         load_shared_state(model, selected_states[index])
         filename = f"client_{index:03d}_best_model.pt" if independent else "best_model.pt"
         torch.save(checkpoint_payload(geometry, settings, selected_states[index], selected_steps[index]), output / filename)

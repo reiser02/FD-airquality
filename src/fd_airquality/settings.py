@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from math import isfinite
 from pathlib import Path
 
@@ -37,8 +37,9 @@ class RunSettings:
     hf_revision: str = ""
     flowstate_scale_factor: float = 1.0
     mlflow_tracking_uri: str = ""
-    mlflow_experiment: str = "fd-airquality"
-    mlflow_log_models: int = 1
+    mlflow_experiment: str | None = None
+    mlflow_log_models: int | None = None
+    save_last_model: int | None = None
     adaptation: str = "auto"
     lora_rank: int = 4
     lora_alpha: float = 8.0
@@ -106,8 +107,12 @@ class RunSettings:
             raise ValueError("flowstate_scale_factor debe ser finito y positivo.")
         if self.hf_revision and not re.fullmatch(r"[0-9a-f]{40}", self.hf_revision):
             raise ValueError("hf_revision debe ser un SHA inmutable de 40 caracteres hexadecimales.")
-        if self.mlflow_log_models not in {0, 1} or not self.mlflow_experiment.strip():
-            raise ValueError("mlflow_log_models debe ser 0/1 y mlflow_experiment no puede estar vacío.")
+        if self.mlflow_experiment is not None and not self.mlflow_experiment.strip():
+            raise ValueError("mlflow_experiment no puede estar vacío.")
+        for name in ("mlflow_log_models", "save_last_model"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value not in {0, 1}):
+                raise ValueError(f"{name} debe ser 0/1.")
         if self.adaptation not in {"auto", "none", *GRANITE_ADAPTATIONS}:
             raise ValueError("Adaptación desconocida.")
         if (not all(isfinite(value) for value in (self.lora_alpha, self.lora_dropout, self.fair_learning_rate, self.fair_lambda))
@@ -179,7 +184,16 @@ class RunSettings:
         return cls(**values)
 
     def flower_config(self) -> dict:
-        return {key.replace("_", "-"): value for key, value in asdict(self).items()}
+        return {key.replace("_", "-"): value for key, value in asdict(self).items() if value is not None}
+
+    def with_storage_defaults(self, *, backtest: bool = False) -> "RunSettings":
+        keep_models = int(not backtest)
+        return replace(
+            self,
+            mlflow_experiment=self.mlflow_experiment or ("fd-airquality-backtests" if backtest else "fd-airquality"),
+            mlflow_log_models=keep_models if self.mlflow_log_models is None else self.mlflow_log_models,
+            save_last_model=keep_models if self.save_last_model is None else self.save_last_model,
+        )
 
 
 def resolve_manifest(path: str | None, *, backtest: bool = False) -> Path:

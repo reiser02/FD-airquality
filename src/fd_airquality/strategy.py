@@ -570,7 +570,8 @@ class AuditedStrategy(Strategy):
         if arrays is None or metrics is None:
             raise RuntimeError("Flower no produjo pesos agregados.")
         self.current_arrays = arrays
-        self._save(self.output / "last_model.pt", arrays, server_round)
+        if self.settings.save_last_model != 0:
+            self._save(self.output / "last_model.pt", arrays, server_round)
         self._record(server_round, "train", replies, metrics)
         return arrays, metrics
 

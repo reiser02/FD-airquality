@@ -247,7 +247,8 @@ def test_sliding_cv_compares_modes_on_the_same_fold_support(temporal_family, tmp
             assert "initial_checkpoint" not in metadata["settings"]
             assert metadata["initialization"]["trained_checkpoint_reused"] is False
             assert metadata["settings"]["manifest"] != str(path)
-            assert (Path(run) / "last_model.pt").is_file()
+            assert (Path(run) / "best_model.pt").is_file()
+            assert not (Path(run) / "last_model.pt").exists()
 
 
 @pytest.mark.parametrize("mode", ["local", "centralized", "federated"])
@@ -406,7 +407,8 @@ def test_flora_history_restarts_at_each_fold(temporal_family, tmp_path, in_proce
     path = prepare_backtest(raw, tmp_path / "prepared", "PM25", geometry, folds=2, min_stations=2)
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), model="flowstate-r1",
                             lora_targets="proj", missing_policy="ffill", batch_size=8,
-                            num_server_rounds=2, round_validation_hours=6, mlflow_tracking_uri="disabled")
+                            num_server_rounds=2, round_validation_hours=6, mlflow_tracking_uri="disabled",
+                            save_last_model=1)
     output = run_backtest(settings, ["flowstate-r1"], ["federated"], adaptations=["flora"])
     progress = json.loads((output / "backtest.json").read_text())
     assert [entry["fold"] for entry in progress["results"]] == [1, 2]

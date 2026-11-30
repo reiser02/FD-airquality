@@ -62,13 +62,14 @@ def flush_run_logs() -> None:
 
 class RunLogging:
     def __init__(self, output: Path, name: str, *, filename: str = "run.log",
-                 level: str = "INFO", heartbeat_seconds: float = 60.0, stream=None):
+                 level: str = "INFO", heartbeat_seconds: float = 60.0, stream=None, summary: bool = False):
         if not math.isfinite(heartbeat_seconds) or heartbeat_seconds <= 0:
             raise ValueError("heartbeat_seconds debe ser finito y positivo.")
         if level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
             raise ValueError("log_level debe ser DEBUG, INFO, WARNING o ERROR.")
         self.path = Path(output) / filename
         self.name, self.level = name, level
+        self.summary = summary
         self.interval = heartbeat_seconds
         self.stream = sys.stderr if stream is None else stream
         self._stop = threading.Event()
@@ -87,6 +88,8 @@ class RunLogging:
         self._file = logging.FileHandler(self.path, encoding="utf-8")
         self._file.setFormatter(formatter)
         self._file.setLevel(self.level)
+        if self.summary:
+            self._file.addFilter(self._summary_record)
         self._handlers = [self._file]
         if self._previous[0]:
             self._handlers.extend(self._previous[0])
@@ -110,6 +113,11 @@ class RunLogging:
         _ACTIVE.append(self)
         LOGGER.info("Run started; log=%s", self.path)
         return self
+
+    def _summary_record(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.WARNING or (
+            record.run_label == self.name and not getattr(record, "subprocess_output", False)
+        )
 
     def update(self, **state):
         with self._lock:

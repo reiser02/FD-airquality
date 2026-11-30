@@ -309,7 +309,8 @@ def test_launch_requires_successful_server_results(prepared, tmp_path, monkeypat
         if completed:
             result = tmp_path / "reports" / "new_run"
             result.mkdir(parents=True)
-            (result / "run.json").write_text(json.dumps({"settings": asdict(settings)}))
+            effective = RunSettings.from_mapping(tomllib.loads(Path(command[command.index("--run-config") + 1]).read_text()))
+            (result / "run.json").write_text(json.dumps({"settings": asdict(effective)}))
             (result / "test_metrics.json").write_text("{}")
 
     monkeypatch.setattr("fd_airquality.cli.ProcessRunner.stream", successful_submission)

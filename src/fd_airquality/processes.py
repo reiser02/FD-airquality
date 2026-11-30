@@ -43,7 +43,7 @@ class ProcessRunner:
                     if on_line is not None:
                         on_line(clean)
                     touch_progress(f"{label}: {clean.rstrip()}")
-                    LOGGER.info("[%s] %s", label, clean.rstrip())
+                    LOGGER.info("[%s] %s", label, clean.rstrip(), extra={"subprocess_output": True})
                 code = process.wait()
                 if code:
                     raise subprocess.CalledProcessError(code, command)

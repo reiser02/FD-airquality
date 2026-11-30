@@ -154,16 +154,21 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParse
         if field.name in {"manifest", "output_dir", "federation_mode"} or field.name.startswith("gateway_"):
             continue
         value = getattr(defaults, field.name)
-        options = {}
+        options = {"type": type(value)}
         if field.name == "num_server_rounds":
             options["help"] = "Número de rondas federadas; no repite el ajuste local ni centralizado."
+        elif field.name == "mlflow_experiment":
+            options.update(type=str, help="Experimento MLflow; por defecto fd-airquality-backtests en backtest.")
+        elif field.name == "mlflow_log_models":
+            options.update(type=int, choices=(0, 1), help="Subir checkpoints a MLflow (por defecto no en backtest).")
+        elif field.name == "save_last_model":
+            options.update(type=int, choices=(0, 1), help="Guardar también el último checkpoint (por defecto no en backtest).")
         elif field.name == "adaptation":
             options["help"] = "Método para ejecuciones individuales; zero-shot evalúa Granite sin entrenar."
         elif field.name == "round_validation_fallback_epochs":
             options["help"] = "Compatibilidad con configuraciones antiguas; las rondas sin validación no entrenan."
         for command in (simulation, baseline, backtest):
-            command.add_argument(f"--{field.name.replace('_', '-')}", type=type(value), default=value,
-                                 **options)
+            command.add_argument(f"--{field.name.replace('_', '-')}", default=value, **options)
     return parser, commands.choices
 
 
@@ -172,6 +177,7 @@ def _toml_scalar(value: str | float) -> str:
 
 
 def launch_simulation(settings: RunSettings, dry_run: bool) -> Path | None:
+    settings = settings.with_storage_defaults()
     project = Path.cwd()
     with (project / "pyproject.toml").open("rb") as stream:
         config = tomllib.load(stream)

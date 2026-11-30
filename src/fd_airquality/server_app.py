@@ -27,6 +27,7 @@ from fd_airquality.training_control import training_stage_count
 
 
 def run_server(grid: Grid, settings: RunSettings) -> Path:
+    settings = settings.with_storage_defaults()
     mode = settings.federation_mode
     validate_run_mode(settings, mode)
     manifest = read_manifest(settings.manifest)

@@ -112,16 +112,36 @@ def run_labels(settings: RunSettings, mode: str, pollutant: str, adaptation: str
     return tags | {"candidate": candidate, "mlflow.runName": f"{candidate} | {origin}"}
 
 
-def initialize_tracking(settings: RunSettings, artifacts: Path) -> None:
+def _experiment_id(client, name: str) -> str:
+    from mlflow.exceptions import MlflowException
+
+    experiment = client.get_experiment_by_name(name)
+    if experiment is not None:
+        return experiment.experiment_id
+    artifacts = None
+    if client.tracking_uri.startswith("sqlite:"):
+        from sqlalchemy.engine import make_url
+
+        database = make_url(client.tracking_uri).database
+        if database and database != ":memory:":
+            artifacts = (Path(database).resolve().parent / "mlflow-artifacts").as_uri()
+    try:
+        return client.create_experiment(name, artifact_location=artifacts)
+    except MlflowException as exc:
+        # Independent launchers can initialize the same experiment concurrently.
+        if exc.error_code == "RESOURCE_ALREADY_EXISTS":
+            experiment = client.get_experiment_by_name(name)
+            if experiment is not None:
+                return experiment.experiment_id
+        raise
+
+
+def initialize_tracking(settings: RunSettings) -> None:
     if settings.mlflow_tracking_uri == "disabled":
         return
     from mlflow import MlflowClient
 
-    client = MlflowClient(tracking_uri=tracking_uri(settings))
-    if client.get_experiment_by_name(settings.mlflow_experiment) is None:
-        client.create_experiment(settings.mlflow_experiment, artifact_location=(
-            artifacts.resolve().as_uri() if tracking_uri(settings).startswith(("sqlite:", "file:")) else None
-        ))
+    _experiment_id(MlflowClient(tracking_uri=tracking_uri(settings)), settings.mlflow_experiment)
 
 
 def log_leaderboard(settings: RunSettings, root: Path, pollutant: str, stage: str,
@@ -281,7 +301,8 @@ class RunTracker:
     """One run per method/model; only the server or baseline coordinator logs."""
 
     def __init__(self, settings: RunSettings, output: Path, mode: str, manifest: dict):
-        self.settings, self.output, self.mode, self.manifest = settings, output, mode, manifest
+        self.settings = settings.with_storage_defaults()
+        self.output, self.mode, self.manifest = output, mode, manifest
         self.client = None
         self.run_id = None
 
@@ -293,16 +314,7 @@ class RunTracker:
 
         uri = tracking_uri(self.settings)
         self.client = MlflowClient(tracking_uri=uri)
-        experiment = self.client.get_experiment_by_name(self.settings.mlflow_experiment)
-        if experiment is None:
-            artifacts = self.output.parent / "mlflow-artifacts"
-            experiment_id = self.client.create_experiment(
-                self.settings.mlflow_experiment, artifact_location=(
-                    artifacts.resolve().as_uri() if uri.startswith(("sqlite:", "file:")) else None
-                ),
-            )
-        else:
-            experiment_id = experiment.experiment_id
+        experiment_id = _experiment_id(self.client, self.settings.mlflow_experiment)
         metadata = model_metadata(self.manifest["geometry"], self.settings)
         adaptation = metadata.get("adaptation", "full")
         run = self.client.create_run(experiment_id, tags={

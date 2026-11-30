@@ -668,12 +668,12 @@ identidad del candidato; entrenamiento y evaluación añaden estación, ronda/é
 y lotes cuando corresponde. El log informa también de carga de modelos, selección
 de checkpoints, descartes, fallback a CPU, errores con traceback e interrupciones.
 
-`backtest.log` registra el arranque, el panel común y el progreso entre folds;
+`backtest.log` registra el arranque, el panel común, el progreso entre folds,
+las señales de actividad y los avisos y errores;
 `backtest.json` registra sus estados. En cada `fold_001/`, `fold_002/`,
 etc., bajo `reports/backtests/<backtest>/`:
 
-- `fold.log`: eventos del fold y progreso de candidatos, con escritura coordinada
-  mediante una cola; los procesos no escriben concurrentemente en ese mismo archivo.
+- `fold.log`: progreso del fold y de los candidatos, avisos y errores.
 - `logs/case_0001.log`, etc.: detalle de cada candidato; los casos en subprocesos
   incluyen su salida combinada de stdout/stderr. Sus TOML efectivos quedan al lado.
 - `runs/case_0001/<ejecucion>/run.log`, etc.: log propio del baseline o servidor.
@@ -728,8 +728,9 @@ servidor. La ruta efectiva y el ID de cada ejecución quedan en `mlflow.json`.
 uv run mlflow ui --backend-store-uri sqlite:///reports/mlflow.db --host 127.0.0.1 --port 5000
 ```
 
-Abre `http://127.0.0.1:5000` y el experimento `fd-airquality`; selecciona las
-ejecuciones de interés para compararlas. Los runs nuevos tienen nombres legibles y
+Abre `http://127.0.0.1:5000` y el experimento `fd-airquality-backtests` para
+backtests nuevos. `fd-airquality` sigue siendo el predeterminado para ejecuciones
+individuales y puede contener backtests históricos. Los runs tienen nombres legibles y
 la etiqueta `candidate` (modelo, modo, adaptación y estrategia federada). Los
 candidatos del backtest añaden `backtest` (contaminante y hora de inicio UTC)
 y `fold` (número de corte). Por ejemplo:
@@ -777,8 +778,13 @@ uv run fd-airquality simulate --mlflow-tracking-uri http://127.0.0.1:5000
 
 Con `--output-dir` personalizado, el SQLite predeterminado se coloca en el
 directorio padre de esa ruta; fija `--mlflow-tracking-uri` para reunir resultados
-en un mismo almacenamiento. Usa `--mlflow-log-models 0` para no subir checkpoints
-o `--mlflow-tracking-uri disabled` para desactivar tracking explícitamente.
+en un mismo almacenamiento. Para experimentos SQLite nuevos, los artefactos se
+guardan en `mlflow-artifacts/` junto al SQLite (por defecto `reports/mlflow-artifacts/`).
+Los experimentos existentes conservan la ubicación que ya tienen registrada.
+El backtest no sube pesos por defecto; usa `--mlflow-log-models 1` (o
+`mlflow-log-models = 1` en `[backtest]`) para publicarlos. En ejecuciones
+individuales usa `--mlflow-log-models 0` para desactivar la subida de pesos.
+`--mlflow-tracking-uri disabled` desactiva MLflow.
 Los errores de entrenamiento marcan la ejecución como `FAILED`.
 El coordinador inicializa el experimento antes de lanzar candidatos concurrentes;
 cada candidato mantiene su propio run. `run.log` se adjunta como artefacto al cerrar
@@ -846,7 +852,9 @@ estado de los folds. Un fallo detiene el backtest y queda marcado; no se omiten
 combinaciones silenciosamente.
 Cada caso usa `runs/case_<numero>/` dentro de su fold. El bloque `execution`
 de `run.json` registra PID y `CUDA_VISIBLE_DEVICES`; el dispositivo efectivo sigue
-en `settings.device`.
+en `settings.device`. Por defecto, el backtest solo guarda los checkpoints
+seleccionados para test (`*best_model.pt`). Usa `--save-last-model 1` (o
+`save-last-model = 1` en `[backtest]`) para guardar también `*last_model.pt`.
 
 Los artefactos locales son necesarios para aplicar la normalización del cliente;
 el checkpoint central no contiene sus medias ni desviaciones. Los pesos se pueden
