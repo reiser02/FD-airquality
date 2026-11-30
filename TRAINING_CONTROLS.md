@@ -189,22 +189,45 @@ arrival-period-hours = 240        # tamaño de cada bloque nuevo (10 días)
 federated-update-epochs = 20      # tope adicional tras el ajuste inicial
 early-stopping = 1
 early-stopping-patience = 7
-early-stopping-min-delta = 0.0     # mejora absoluta mínima de MSE, en unidades cuadradas
+early-stopping-min-delta = 0.0     # mejora absoluta mínima de la métrica interna
+training-loss = "model-specific"
 lr-scheduler = "plateau"           # ReduceLROnPlateau de PyTorch
 lr-scheduler-patience = 2
 lr-scheduler-factor = 0.5
 min-learning-rate = 0.000001
 round-validation-hours = 24
 round-validation-max-hours = 336  # ampliación solo dentro del mismo bloque
+
+[run.epoch-control-metric]        # Véase la tabla completa en fd-airquality.toml
+mlp = { point = "normalized-mse", quantile = "mqloss" }
+nlinear-point = "normalized-mse"
+flowstate-r1 = "pinball"
+ttm-r3 = "ttm-decomposed-pinball-mae"
 ```
 
-Tras cada época se calcula en el conjunto de validación el **MSE por targets originales observados, en
-unidades físicas al cuadrado**. Se suman errores cuadrados y conteos; no se
-promedian medias de lotes ni se extrae la raíz. El cambio de MAE a MSE puede
-cambiar qué época se elige y cuándo se reduce el LR.
-En centralizado se invierte la escala correspondiente a cada estación.
+Tras cada época se calcula el objetivo de pronóstico sobre los futuros observados
+de la validación, ponderado por su número de objetivos. La reconstrucción auxiliar
+de los autoencoders y la penalización FedProx no intervienen. `validation-point-mse` permite comparar
+con el MSE puntual en unidades originales, agrupado por número de objetivos.
 No se utiliza el error externo de CV ni el test para parar o ajustar el LR.
-La pérdida optimizada puede ser MSE o multicuantil normalizada y no es esa métrica.
+
+Para una ejecución individual, `--epoch-control-metric pinball` selecciona
+explícitamente la métrica de FlowState. También se puede reemplazar la tabla
+por `epoch-control-metric = "pinball"` dentro de `[run]`. Una métrica de la CLI
+tiene prioridad sobre el TOML. Debe coincidir con la pérdida de pronóstico entrenada, salvo
+`validation-point-mse`, disponible en todos los modelos entrenables. Para los
+modelos ligeros que admiten ambas salidas, el TOML especifica `quantile` y
+`point`: con `--probabilistic 0`, se usa la métrica `point`. La métrica efectiva
+queda registrada en `run.json`.
+
+`training-loss = "model-specific"` usa nueve deciles para MLP, NHITS, NLinear,
+autoencoders y regresión de seis retardos con `probabilistic = 1`. Granite
+usa la pérdida de cada modelo: pinball de FlowState, objetivo conjunto
+de TTM y reconstrucción multicuantil Hamming de PatchTST-FM-r2. Los
+controles puntuales entrenables usan MSE. `training-loss = "reference"`
+mantiene la configuración de referencia para el experimento (19 cuantiles
+en MLP, NHITS y NLinear; MSE puntual en el resto). El CRPS se calcula en
+ambos casos sobre los mismos nueve deciles.
 
 - Early stopping para después de `patience` épocas consecutivas sin una mejora
   mayor que `min-delta`; restaura los mejores pesos entre las épocas entrenadas.
@@ -261,7 +284,8 @@ La validación completa del fold se mantiene al final.
 
 La auditoría local conserva los límites y el número de ventanas de validación
 por estación, las ventanas utilizables para la comparación global y los
-diagnósticos de épocas, paradas, LR y `training-validation-mse`. Las filas
+diagnósticos de épocas, paradas, LR y `training-validation-forecast-loss`
+o `training-validation-mse`, según la métrica configurada. Las filas
 `round-selection` registran si se entrenó, si se aceptó y qué modelo quedó vigente.
 `num-targets` usado para agregar clientes mide el soporte medio por época; un
 cliente no gana peso por ejecutar más épocas o completar un lote corto.

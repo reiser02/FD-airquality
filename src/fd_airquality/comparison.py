@@ -160,7 +160,9 @@ def compare_runs(paths: list[Path], output: Path, *, allow_training_differences:
             "missing_policy": _missing_policy(run),
             "quantile_postprocessing": quantile_postprocessing,
             "quantile_source": protocol.get("quantile_source"),
-            "quantile_levels": json.dumps(protocol["quantile_levels"]) if protocol.get("quantile_levels") else None,
+             "quantile_levels": json.dumps(protocol["quantile_levels"]) if protocol.get("quantile_levels") else None,
+             "crps_quantile_levels": json.dumps(protocol.get("crps_quantile_levels") or protocol["quantile_levels"])
+             if protocol.get("quantile_levels") else None,
             "candidate_configuration": sha256(json.dumps({
                 "settings": {key: value for key, value in run["settings"].items()
                              if key not in OPERATIONAL_SETTINGS},
@@ -178,7 +180,7 @@ def compare_runs(paths: list[Path], output: Path, *, allow_training_differences:
             identity = rows[-1] | {"temporal_configuration": candidate_identity(run)}
             weekly.extend({key: identity[key] for key in WEEKLY_IDENTITY} | week for week in station_weeks)
         runs.append(run)
-    grids = {row["quantile_levels"] for row in rows if "crps" in row and row["quantile_levels"]}
+    grids = {row["crps_quantile_levels"] for row in rows if "crps" in row and row["crps_quantile_levels"]}
     if len(grids) > 1:
         warnings.append("CRPS: las rejillas de cuantiles se conservan por modelo; "
                         "las comparaciones incluyen el efecto de la discretización.")

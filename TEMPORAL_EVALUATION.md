@@ -399,13 +399,15 @@ estación es interno: no se publica un resumen individual ni MAE/RMSE físicos.
 
 ## Cuantiles y CRPS
 
-Con `probabilistic = 1`, los tres modelos de NeuralForecast entrenan con
-`MQLoss` del paquete sobre 19 niveles, 0.05 a 0.95. La versión fijada suma sus
-pinball entre cuantiles: el puente divide explícitamente por 19 para optimizar
-la media. No copia ni modifica esa pérdida. Se selecciona el checkpoint con
-nuestras métricas externas, no con `ptl/val_loss`.
+Con `probabilistic = 1` y `training-loss = "model-specific"`, MLP, NLinear, NHITS,
+los autoencoders y la regresión de seis retardos entrenan con `MQLoss` del
+paquete sobre nueve deciles. La versión fijada suma las pérdidas pinball entre
+cuantiles: se divide por el número de niveles para optimizar la media.
+`training-loss = "reference"` permite comparar con 19 niveles en los tres
+modelos de NeuralForecast y salida puntual en los otros modelos ligeros.
+El criterio de selección sigue siendo MASE macro por defecto.
 
-En inferencia de MLP, NLinear y NHITS se ordenan los cuantiles por debajo y por
+En inferencia de los modelos multicuantil entrenados desde cero se ordenan los cuantiles por debajo y por
 encima de 0.5 por separado y se acotan a la mediana por el lado correspondiente.
 El ajuste no usa etiquetas, no cambia la predicción puntual ni el entrenamiento.
 El método queda identificado en `run.json` y `comparison.csv`; `compare` avisa
@@ -414,9 +416,10 @@ evita intervalos invertidos, **no garantiza la cobertura nominal**.
 
 Granite utiliza los cuantiles genuinos disponibles. Las revisiones fijadas de
 TTM-R3, PatchTST-FM-R2 y FlowState-R1 los han proporcionado en la validación real.
-No se obliga a los modelos a emitir nueve cuantiles: se conserva su rejilla.
-`run.json`, `comparison.csv` y MLflow registran los niveles y `compare` advierte
-si difieren. El error de aproximación puede variar con la rejilla.
+Se conserva la rejilla nativa, pero para aproximar el CRPS se usan los mismos
+nueve deciles de todos los pronósticos; si una revisión no los emite, se
+interpolan en su función cuantil. `run.json` y `comparison.csv` distinguen los
+niveles de salida y los utilizados para el CRPS.
 
 Con `calibrate-point-forecasts = 1` y `probabilistic = 1`, el tramo inicial de
 validación elige el checkpoint de todos los candidatos. El tramo posterior

@@ -13,6 +13,19 @@ BASELINE_MODES = ("local", "centralized")
 RUN_MODES = (*BASELINE_MODES, *FEDERATED_MODES)
 ZERO_SHOT = "zero-shot"
 GRANITE_ADAPTATIONS = ("lora", "ffa-lora", "flora", "lora-fair", ZERO_SHOT)
+MODEL_FORECAST_METRICS = {
+    "flowstate-r1": "pinball",
+    "ttm-r3": "ttm-decomposed-pinball-mae",
+    "patchtst-fm-r2": "patchtst-hamming-pinball",
+}
+EPOCH_METRICS = ("mqloss", "normalized-mse", "validation-point-mse", *MODEL_FORECAST_METRICS.values())
+DEFAULT_EPOCH_METRIC = "same-forecast-loss-as-training"
+
+
+def _valid_model_epoch_metrics(entry) -> bool:
+    if isinstance(entry, dict):
+        return entry.keys() == {"point", "quantile"} and all(metric in EPOCH_METRICS for metric in entry.values())
+    return entry in EPOCH_METRICS
 
 
 @dataclass(frozen=True)
@@ -48,6 +61,8 @@ class RunSettings:
     fair_iterations: int = 1000
     fair_learning_rate: float = 0.01
     fair_lambda: float = 1.0
+    training_loss: str = "model-specific"
+    epoch_control_metric: str = DEFAULT_EPOCH_METRIC
     selection_metric: str = "macro-mase"
     heartbeat_seconds: float = 60.0
     log_level: str = "INFO"
@@ -73,7 +88,6 @@ class RunSettings:
     min_learning_rate: float = 0.000001
     round_validation_hours: int = 24
     round_validation_max_hours: int = 0
-    round_validation_fallback_epochs: int = 10  # Accepted for compatibility with saved settings.
     federation_mode: str = "federated"
     gateway_num_clients: int = 4
     gateway_seed: int = 42
@@ -121,6 +135,17 @@ class RunSettings:
             raise ValueError("Hiperparámetros LoRA/LoRA-FAIR inválidos.")
         if self.selection_metric not in {"macro-mase", "macro-rmsse"}:
             raise ValueError("selection_metric debe ser macro-mase o macro-rmsse.")
+        if self.training_loss not in {"reference", "model-specific"}:
+            raise ValueError("training_loss debe ser reference o model-specific.")
+        if self.epoch_control_metric not in (*EPOCH_METRICS, DEFAULT_EPOCH_METRIC):
+            try:
+                metrics = json.loads(self.epoch_control_metric) if isinstance(self.epoch_control_metric, str) else None
+            except json.JSONDecodeError:
+                metrics = None
+            if (not isinstance(metrics, dict) or set(metrics) - set(MODEL_NAMES)
+                    or not all(_valid_model_epoch_metrics(entry) for entry in metrics.values())):
+                raise ValueError("epoch-control-metric debe indicar una métrica válida "
+                                 f"({', '.join(EPOCH_METRICS)}) o una tabla de métricas por modelo.")
         from fd_airquality.missing import resolve_missing_policy
 
         resolve_missing_policy(self.model, self.missing_policy, self.missing_policies)
@@ -145,7 +170,7 @@ class RunSettings:
             raise ValueError("pad_last_batch debe ser 0/1.")
         if type(self.early_stopping) is not int or self.early_stopping not in {0, 1}:
             raise ValueError("early_stopping debe ser 0/1.")
-        for name in ("early_stopping_patience", "round_validation_hours", "round_validation_fallback_epochs"):
+        for name in ("early_stopping_patience", "round_validation_hours"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} debe ser un entero positivo.")
         max_hours = self.round_validation_max_hours

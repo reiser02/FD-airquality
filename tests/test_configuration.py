@@ -8,6 +8,7 @@ import pytest
 from fd_airquality.cli import _parser, main
 from fd_airquality.configuration import INTERNAL_FOLD_FIELDS, parse_configured_args
 from fd_airquality.data import DataConfig
+from fd_airquality.models import epoch_control_monitor
 from fd_airquality.settings import RunSettings
 
 
@@ -103,11 +104,54 @@ def test_main_config_shares_batch_budget_and_controls_in_all_training_modes():
         assert (args.batch_size, args.pad_last_batch, args.local_epochs, args.early_stopping_patience) == (64, 0, 40, 7)
         assert (args.arrival_period_hours, args.federated_update_epochs) == (240, 20)
         assert (args.round_validation_hours, args.round_validation_max_hours) == (24, 336)
-        assert args.round_validation_fallback_epochs == 10
+        assert args.training_loss == "model-specific"
+        settings = RunSettings(**{field.name: getattr(args, field.name) for field in fields(RunSettings)})
+        assert epoch_control_monitor(settings) == "mqloss"
         assert args.fair_iterations == 500
+    point = arguments(["baseline", "--config", str(root), "--probabilistic", "0"])
+    settings = RunSettings(**{field.name: getattr(point, field.name) for field in fields(RunSettings)})
+    assert epoch_control_monitor(settings) == "normalized-mse"
     data = arguments(["prepare-backtest", "--config", str(root)])
     assert data.max_train_windows == 256 and data.station is None
     assert (data.stride, data.train_stride) == (4, 4)
+
+
+def test_removed_round_validation_fallback_is_rejected():
+    with pytest.raises(SystemExit):
+        arguments(["simulate", "--round-validation-fallback-epochs", "10"])
+    with pytest.raises(ValueError, match="desconocidas"):
+        RunSettings.from_mapping({"round-validation-fallback-epochs": 10})
+    flower = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["flwr"]["app"]["config"]
+    assert "round-validation-fallback-epochs" not in flower
+    assert set(flower) == {field.name.replace("_", "-") for field in fields(RunSettings)}
+
+
+def test_epoch_control_cli_uses_descriptive_names():
+    args = arguments(["backtest", "--training-loss", "reference",
+                      "--epoch-control-metric", "validation-point-mse"])
+    assert (args.training_loss, args.epoch_control_metric) == ("reference", "validation-point-mse")
+    with pytest.raises(SystemExit):
+        arguments(["backtest", "--training-validation-metric", "forecast-loss"])
+    with pytest.raises(SystemExit):
+        arguments(["backtest", "--training-loss", "model"])
+
+
+def test_epoch_control_resolves_named_metrics_from_toml_and_cli(tmp_path):
+    path = tmp_path / "settings.toml"
+    path.write_text('[run]\nprobabilistic = 1\n[run.epoch-control-metric]\n'
+                    'mlp = "mqloss"\nflowstate-r1 = "pinball"\n')
+    args = arguments(["backtest", "--config", str(path)])
+    for model, expected in (("mlp", "mqloss"), ("flowstate-r1", "pinball"), ("nlinear-point", "normalized-mse")):
+        settings = RunSettings(model=model, probabilistic=args.probabilistic,
+                               epoch_control_metric=args.epoch_control_metric)
+        assert epoch_control_monitor(RunSettings.from_mapping(settings.flower_config())) == expected
+
+    args = arguments(["baseline", "--config", str(path), "--epoch-control-metric", "validation-point-mse"])
+    assert epoch_control_monitor(RunSettings(epoch_control_metric=args.epoch_control_metric)) == "validation-point-mse"
+    args = arguments(["baseline", "--config", str(path), "--epoch-control-metric", "pinball"])
+    assert epoch_control_monitor(RunSettings(model="flowstate-r1", epoch_control_metric=args.epoch_control_metric)) == "pinball"
+    with pytest.raises(ValueError, match="no se puede vigilar"):
+        epoch_control_monitor(RunSettings(model="mlp", probabilistic=0, epoch_control_metric="mqloss"))
 
 
 def test_backtest_accepts_geometry_and_durations_without_fixed_cuts(tmp_path):

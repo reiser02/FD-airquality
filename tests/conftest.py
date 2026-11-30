@@ -57,15 +57,16 @@ class DummyBackbone(nn.Module):
         self.proj = nn.Linear(8, 8, bias=False)
         nn.init.eye_(self.proj.weight)
         self.calls = []
+        deciles = [index / 10 for index in range(1, 10)]
         self.config = SimpleNamespace(context_length=90, prediction_length=30, decoder_patch_len=24,
-                                      quantile_levels=[.1, .5, .9])
+                                      quantile_levels=deciles, quantiles=deciles)
 
     def forward(self, past_values, **kwargs):
         self.calls.append(kwargs)
         horizon = kwargs.get("prediction_length", 30)
         value = self.proj(past_values[:, -1:, :].repeat(1, 1, 8)).mean(dim=-1, keepdim=True)
         prediction = value.repeat(1, horizon, 1)
-        quantiles = torch.stack([prediction - 1, prediction, prediction + 1], dim=1)
+        quantiles = torch.stack([prediction + 2 * (level - .5) for level in self.config.quantiles], dim=1)
         if "prediction_length" in kwargs and kwargs.get("prediction_type") is None:
             # PatchTST's point prediction is detached, unlike its quantiles.
             prediction = prediction.detach()

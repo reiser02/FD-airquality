@@ -40,6 +40,7 @@ from fd_airquality.processes import ProcessRunner
 from fd_airquality.run_logging import RunLogging, report_progress, run_label
 from fd_airquality.settings import (
     BASELINE_MODES,
+    EPOCH_METRICS,
     FEDERATED_MODES,
     GATEWAY_MODE,
     GRANITE_ADAPTATIONS,
@@ -165,8 +166,12 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParse
             options.update(type=int, choices=(0, 1), help="Guardar también el último checkpoint (por defecto no en backtest).")
         elif field.name == "adaptation":
             options["help"] = "Método para ejecuciones individuales; zero-shot evalúa Granite sin entrenar."
-        elif field.name == "round_validation_fallback_epochs":
-            options["help"] = "Compatibilidad con configuraciones antiguas; las rondas sin validación no entrenan."
+        elif field.name == "training_loss":
+            options.update(choices=("model-specific", "reference"),
+                           help="Pérdida específica de cada modelo o pérdida de referencia.")
+        elif field.name == "epoch_control_metric":
+            options["help"] = ("Métrica de validación para early stopping y scheduler: "
+                               + ", ".join(EPOCH_METRICS) + ". Sobrescribe la tabla por modelo del TOML.")
         for command in (simulation, baseline, backtest):
             command.add_argument(f"--{field.name.replace('_', '-')}", default=value, **options)
     return parser, commands.choices

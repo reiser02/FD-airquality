@@ -110,6 +110,8 @@ def _load(path: Path, commands: dict[str, argparse.ArgumentParser]) -> dict[str,
 
                 parse_threshold(value)
                 value = json.dumps(value)
+            if name == "epoch_control_metric" and isinstance(value, dict):
+                value = json.dumps(value, sort_keys=True)
             converted[name] = _value(actions[name], value, f"{path}: [{section}].{key}")
         sections[section] = converted
     return sections

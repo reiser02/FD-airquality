@@ -13,15 +13,23 @@ from torch import nn
 
 from fd_airquality.availability import availability_threshold
 from fd_airquality.missing import impute_context
-from fd_airquality.probabilistic import rearrange_around_median
+from fd_airquality.probabilistic import DECILES, rearrange_around_median
 
 NEURALFORECAST_REVISION = "69e431413b22cbb1a74d35db2fa7994092ce0ea4"
 NEURAL_MODELS = ("mlp", "nlinear", "nlinear-point", "nhits")
-QUANTILE_LEVELS = tuple(index / 20 for index in range(1, 20))
+REFERENCE_QUANTILES = tuple(index / 20 for index in range(1, 20))
 
 
-def trained_quantiles(settings) -> bool:
-    return bool(settings.probabilistic and settings.model in NEURAL_MODELS and settings.model != "nlinear-point")
+def forecast_quantile_levels(settings) -> tuple:
+    if not settings.probabilistic or settings.model == "nlinear-point":
+        return ()
+    if settings.model in NEURAL_MODELS:
+        return REFERENCE_QUANTILES if settings.training_loss == "reference" else DECILES
+    from fd_airquality.models import AUTOENCODER_MODELS
+
+    if settings.training_loss == "model-specific" and settings.model in (*AUTOENCODER_MODELS, "linear-6lags"):
+        return DECILES
+    return ()
 
 
 class NeuralForecaster(nn.Module):
@@ -33,8 +41,8 @@ class NeuralForecaster(nn.Module):
         from neuralforecast.models import MLP, NHITS, NLinear
 
         self.context, self.horizon = context, horizon
-        self.quantile_levels = QUANTILE_LEVELS if trained_quantiles(settings) else None
-        loss = MQLoss(quantiles=list(QUANTILE_LEVELS)) if self.quantile_levels else MSE()
+        self.quantile_levels = forecast_quantile_levels(settings) or None
+        loss = MQLoss(quantiles=list(self.quantile_levels)) if self.quantile_levels else MSE()
         options = {
             "h": horizon, "input_size": context, "loss": loss,
             "scaler_type": settings.scaler_type if settings.normalization == "window" else "identity",

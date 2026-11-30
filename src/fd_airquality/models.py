@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from contextlib import nullcontext
 from copy import deepcopy
@@ -25,8 +26,19 @@ from fd_airquality.lightweight import (
     Holt,
     LagLinear,
     SeasonalNaive,
+    _lightweight_distribution,
+    _lightweight_objective,
 )
-from fd_airquality.settings import FEDERATED_MODES, RUN_MODES, ZERO_SHOT, RunSettings
+from fd_airquality.neural import forecast_quantile_levels
+from fd_airquality.probabilistic import masked_forecast_loss, multi_quantile_loss
+from fd_airquality.settings import (
+    DEFAULT_EPOCH_METRIC,
+    FEDERATED_MODES,
+    MODEL_FORECAST_METRICS,
+    RUN_MODES,
+    ZERO_SHOT,
+    RunSettings,
+)
 
 # Immutable Hugging Face revisions; never silently substitute R2 for TTM-R3.
 GRANITE = {
@@ -58,10 +70,11 @@ class ForecastAutoencoder(nn.Module):
     handles_missing_context = True
 
     def __init__(self, context: int, horizon: int, hidden: int | None, latent: int,
-                 scaler_type: str = "identity"):
+                 scaler_type: str = "identity", quantile_levels: tuple = ()):
         super().__init__()
         from neuralforecast.common._scalers import TemporalNorm
-
+        self.horizon, self.quantile_levels = horizon, quantile_levels
+        self.quantile_loss = multi_quantile_loss(quantile_levels) if quantile_levels else None
         self.scaler = TemporalNorm(scaler_type=scaler_type, dim=1)
         if hidden is None:
             # The tiny variant needs only two dense projections for forecasting.
@@ -70,7 +83,7 @@ class ForecastAutoencoder(nn.Module):
         else:
             self.encoder = nn.Sequential(nn.Linear(context, hidden), nn.ReLU(), nn.Linear(hidden, latent))
             self.reconstruction = nn.Sequential(nn.Linear(latent, hidden), nn.ReLU(), nn.Linear(hidden, context))
-        self.forecast = nn.Linear(latent, horizon)
+        self.forecast = nn.Linear(latent, horizon * max(1, len(quantile_levels)))
         nn.init.zeros_(self.forecast.weight)
         nn.init.zeros_(self.forecast.bias)
 
@@ -81,24 +94,26 @@ class ForecastAutoencoder(nn.Module):
         normalized = self.scaler.transform(inputs.nan_to_num(), mask=mask)
         return impute_context(normalized.masked_fill(~mask, float("nan")), missing_policy)
 
-    def forward(self, inputs: torch.Tensor, *, missing_policy="ffill") -> torch.Tensor:
+    def _predict(self, inputs, missing_policy):
         values = self.prepare_context(inputs, missing_policy)
         anchor = values[:, -1:]
-        return self.scaler.inverse_transform(anchor + self.forecast(self.encoder(values - anchor)))
+        forecast = anchor + self.forecast(self.encoder(values - anchor))
+        if not self.quantile_levels:
+            return forecast, None
+        quantiles = forecast.reshape(len(inputs), self.horizon, len(self.quantile_levels))
+        return quantiles[..., self.quantile_levels.index(.5)], quantiles
+
+    def forward(self, inputs: torch.Tensor, *, missing_policy="ffill") -> torch.Tensor:
+        point, _ = self._predict(inputs, missing_policy)
+        return self.scaler.inverse_transform(point)
+
+    def forecast_distribution_with_raw(self, inputs, *, missing_policy="ffill"):
+        point, quantiles = self._predict(inputs, missing_policy)
+        return _lightweight_distribution(self, point, quantiles)
 
     def training_objective(self, inputs, actual, *, missing_policy="ffill"):
-        from neuralforecast.losses.pytorch import MSE
-
-        values = self.prepare_context(inputs, missing_policy)
-        anchor = values[:, -1:]
-        prediction = anchor + self.forecast(self.encoder(values - anchor))
-        if prediction.shape != actual.shape or not torch.isfinite(prediction).all():
-            raise ValueError("Forma de predicción autoencoder incompatible o no finita.")
-        mask = torch.isfinite(actual)
-        target = self.scaler.scaler(actual.nan_to_num(), self.scaler.x_shift, self.scaler.x_scale)
-        squared = (prediction[mask] - target[mask]).square().sum()
-        return MSE()(y=target.unsqueeze(-1), y_hat=prediction.unsqueeze(-1),
-                     mask=mask.unsqueeze(-1)), squared
+        point, quantiles = self._predict(inputs, missing_policy)
+        return _lightweight_objective(self, point, quantiles, actual)
 
     def reconstruction_loss(self, inputs: torch.Tensor) -> torch.Tensor:
         centered = inputs - inputs[:, -1:]
@@ -184,6 +199,25 @@ def is_zero_shot(settings: RunSettings) -> bool:
     return settings.model in GRANITE and settings.adaptation in {"none", ZERO_SHOT}
 
 
+def epoch_control_monitor(settings: RunSettings) -> str:
+    metric = settings.epoch_control_metric
+    levels = forecast_quantile_levels(settings)
+    if metric.lstrip().startswith("{"):
+        metric = json.loads(metric).get(settings.model, DEFAULT_EPOCH_METRIC)
+        if isinstance(metric, dict):
+            metric = metric["quantile" if levels else "point"]
+    if metric == "validation-point-mse":
+        return metric
+    if settings.training_loss == "model-specific" and settings.model in MODEL_FORECAST_METRICS:
+        forecast_metric = MODEL_FORECAST_METRICS[settings.model]
+    else:
+        forecast_metric = "mqloss" if levels else "normalized-mse"
+    if metric in (DEFAULT_EPOCH_METRIC, forecast_metric):
+        return forecast_metric
+    raise ValueError(f"{settings.model}: no se puede vigilar {metric} con este objetivo de entrenamiento. "
+                     f"Usa {forecast_metric} o validation-point-mse.")
+
+
 def validate_run_mode(settings: RunSettings, mode: str) -> None:
     if mode not in RUN_MODES:
         raise ValueError(f"Modo de ejecución desconocido: {mode}.")
@@ -195,11 +229,14 @@ def validate_run_mode(settings: RunSettings, mode: str) -> None:
     if settings.model not in GRANITE:
         if algorithm != "full":
             raise ValueError("Los modelos clásicos se entrenan completos; no admiten LoRA ni zero-shot.")
+        epoch_control_monitor(settings)
         return
     if algorithm == "none":
         raise ValueError("Usa adaptation=zero-shot para evaluar Granite sin entrenamiento.")
     if algorithm in {"flora", "lora-fair"} and (mode not in FEDERATED_MODES or settings.strategy != "fedavg"):
         raise ValueError("FLoRA/LoRA-FAIR especifican su agregación y solo se ejecutan en federación, sin FedProx.")
+    if not is_zero_shot(settings):
+        epoch_control_monitor(settings)
 
 
 def _template(settings):
@@ -215,17 +252,20 @@ class GraniteForecaster(nn.Module):
     def __init__(self, geometry: dict, settings: RunSettings, pretrained: bool = True):
         super().__init__()
         from neuralforecast.common._scalers import TemporalNorm
-
         self.scaler = TemporalNorm(
             scaler_type=settings.scaler_type if settings.normalization == "window" else "identity",
             dim=1,
         )
         self.name, self.horizon = settings.model, geometry["horizon"]
+        self.model_loss = settings.training_loss == "model-specific"
         self.algorithm = effective_adaptation(settings)
         self.scale_factor = settings.flowstate_scale_factor
         self.revision = settings.hf_revision or GRANITE[self.name][1]
         template = _template(settings)
         config = template.config
+        levels = tuple(config.quantiles) if self.name == "flowstate-r1" and self.model_loss and not is_zero_shot(settings) else ()
+        self.forecast_levels = levels
+        self.quantile_loss = multi_quantile_loss(levels) if levels and pretrained else None
         if self.name == "ttm-r3" and (geometry["context"] != config.context_length or self.horizon > config.prediction_length):
             raise ValueError("La geometría no coincide con la revisión TTM-R3 solicitada.")
         if self.name == "patchtst-fm-r2" and geometry["context"] > config.context_length:
@@ -311,7 +351,7 @@ class GraniteForecaster(nn.Module):
                 self.layers[path].merged_delta = merged
         self.history = {key: value.detach().cpu().clone() for key, value in history.items()}
 
-    def forward(self, inputs: torch.Tensor, *, missing_policy: str = "strict", return_quantiles: bool = False):
+    def _backbone_inputs(self, inputs, missing_policy):
         if self.backbone is None:
             raise RuntimeError("El servidor solo construye el estado de adaptación; la inferencia pertenece al cliente.")
         from fd_airquality.missing import impute_context
@@ -335,7 +375,9 @@ class GraniteForecaster(nn.Module):
             options["prediction_length"] = self.horizon
         if self.name == "flowstate-r1":
             options.update(batch_first=True, scale_factor=self.scale_factor, prediction_type="median")
-        output = self.backbone(**options)
+        return options
+
+    def _point(self, output):
         prediction = output.prediction_outputs
         if self.name == "patchtst-fm-r2":
             # Upstream wraps only its point integration in no_grad. Reproduce the
@@ -344,12 +386,16 @@ class GraniteForecaster(nn.Module):
             levels = torch.as_tensor(self.backbone.config.quantile_levels, device=samples.device, dtype=samples.dtype)
             prediction = torch.trapezoid(samples, levels, dim=1)
             prediction = prediction + samples[:, 0] * levels[0] + samples[:, -1] * (1 - levels[-1])
-        if prediction.ndim != 3 or prediction.shape[0] != len(inputs) or prediction.shape[-1] != 1:
+        if prediction.ndim != 3 or prediction.shape[-1] != 1:
             raise ValueError(f"Forma Granite no soportada: {tuple(prediction.shape)}")
         prediction = prediction[:, :self.horizon, 0]
-        if prediction.shape != (len(inputs), self.horizon):
+        if prediction.shape[1] != self.horizon:
             raise ValueError("El checkpoint no cubre el horizonte solicitado.")
-        prediction = self.scaler.inverse_transform(prediction)
+        return prediction
+
+    def forward(self, inputs: torch.Tensor, *, missing_policy: str = "strict", return_quantiles: bool = False):
+        output = self.backbone(**self._backbone_inputs(inputs, missing_policy))
+        prediction = self.scaler.inverse_transform(self._point(output))
         if return_quantiles:
             quantiles = getattr(output, "quantile_outputs", None)
             levels = getattr(self.backbone.config, "quantiles" if self.name == "flowstate-r1" else "quantile_levels", None)
@@ -370,17 +416,30 @@ class GraniteForecaster(nn.Module):
         return self.forward(inputs, missing_policy=missing_policy, return_quantiles=True)
 
     def training_objective(self, inputs, actual, *, missing_policy="native"):
-        from neuralforecast.losses.pytorch import MSE
+        from fd_airquality.foundation_loss import patchtst_reconstruction_loss, ttm_decomposed_loss
 
-        prediction = self.forward(inputs, missing_policy=missing_policy)
-        if prediction.shape != actual.shape or not torch.isfinite(prediction).all():
-            raise ValueError("Forma de predicción Granite incompatible o no finita.")
-        target = self.scaler.scaler(actual.nan_to_num(), self.scaler.x_shift, self.scaler.x_scale)
-        predicted = self.scaler.scaler(prediction, self.scaler.x_shift, self.scaler.x_scale)
+        options = self._backbone_inputs(inputs, missing_policy)
         mask = torch.isfinite(actual)
-        squared = (predicted[mask] - target[mask]).square().sum()
-        return MSE()(y=target.unsqueeze(-1), y_hat=predicted.unsqueeze(-1),
-                     mask=mask.unsqueeze(-1)), squared
+        target = self.scaler.scaler(actual.nan_to_num(), self.scaler.x_shift, self.scaler.x_scale)
+        if self.model_loss and self.name == "patchtst-fm-r2":
+            past = options["past_values"].squeeze(-1)
+            loss = patchtst_reconstruction_loss(self.backbone.backbone, past, target, mask)
+            with torch.no_grad():
+                point = self._point(self.backbone(**options))
+            return loss, (point[mask] - target[mask]).square().sum()
+
+        output = self.backbone(**options)
+        point = self._point(output)
+        if point.shape != actual.shape or not torch.isfinite(point).all():
+            raise ValueError("Forma de predicción Granite incompatible o no finita.")
+        if self.model_loss and self.name == "ttm-r3":
+            past = options["past_values"]
+            past_mask = options.get("past_observed_mask", torch.isfinite(past))
+            loss = ttm_decomposed_loss(self.backbone, output, past, past_mask, target, mask)
+            return loss, (point[mask] - target[mask]).square().sum()
+        quantiles = output.quantile_outputs[:, :, :self.horizon, 0].transpose(1, 2) if self.quantile_loss else None
+        return masked_forecast_loss(point, target, mask, loss=self.quantile_loss, quantiles=quantiles,
+                                    levels=self.forecast_levels)
 
 
 def make_model(geometry: dict, settings: RunSettings, *, pretrained: bool = True) -> nn.Module:
@@ -395,9 +454,11 @@ def make_model(geometry: dict, settings: RunSettings, *, pretrained: bool = True
         hidden = None if tiny else settings.hidden_size
         latent = TINY_AUTOENCODER_LATENT_SIZE if tiny else settings.latent_size
         return ForecastAutoencoder(context, horizon, hidden, latent,
-                                   settings.scaler_type if settings.normalization == "window" else "identity")
+                                   settings.scaler_type if settings.normalization == "window" else "identity",
+                                   forecast_quantile_levels(settings))
     if settings.model == "linear-6lags":
-        return LagLinear(horizon, settings.scaler_type if settings.normalization == "window" else "identity")
+        return LagLinear(horizon, settings.scaler_type if settings.normalization == "window" else "identity",
+                         forecast_quantile_levels(settings))
     if settings.model == "seasonal-naive":
         return SeasonalNaive(horizon, geometry.get("seasonality", 24))
     if settings.model == "holt":
@@ -420,33 +481,35 @@ def load_shared_state(model: nn.Module, state: dict[str, torch.Tensor]) -> None:
 
 def model_metadata(geometry: dict, settings: RunSettings) -> dict:
     context, horizon = geometry["context"], geometry["horizon"]
+    levels = forecast_quantile_levels(settings)
     metadata = {"name": settings.model, "context": context, "horizon": horizon,
-                "normalization": settings.normalization,
-                "scaler_type": settings.scaler_type if settings.normalization == "window" else "identity"}
+                 "normalization": settings.normalization,
+                 "scaler_type": settings.scaler_type if settings.normalization == "window" else "identity"}
     if settings.model in {"mlp", "nlinear", "nlinear-point", "nhits"}:
         from importlib.metadata import version
 
-        from fd_airquality.neural import NEURALFORECAST_REVISION, QUANTILE_LEVELS, trained_quantiles
+        from fd_airquality.neural import NEURALFORECAST_REVISION
 
-        probabilistic = trained_quantiles(settings)
         metadata.update(backend="neuralforecast", version=version("neuralforecast"),
-                         revision=NEURALFORECAST_REVISION, normalization=settings.normalization,
-                         scaler_type=settings.scaler_type if settings.normalization == "window" else "identity",
-                         quantiles=list(QUANTILE_LEVELS) if probabilistic else [],
-                         point_forecast="median" if probabilistic else "point",
-                         training_loss="mean_pinball" if probabilistic else "masked_mse",
+                         revision=NEURALFORECAST_REVISION, quantiles=list(levels),
+                         point_forecast="median" if levels else "point",
+                         training_loss="mean_pinball" if levels else "masked_mse",
                          window_interface="package_normalization_parse_forward_loss_v1")
-    elif settings.model == "autoencoder-tiny":
+    elif settings.model in (*AUTOENCODER_MODELS, "linear-6lags"):
+        metadata.update(quantiles=list(levels), point_forecast="median" if levels else "point",
+                        training_loss="mean_pinball" if levels else "masked_mse")
+    output_size = horizon * max(1, len(levels))
+    if settings.model == "autoencoder-tiny":
         latent = TINY_AUTOENCODER_LATENT_SIZE
-        macs = latent * (context + horizon)
-        inference = macs + latent + horizon  # Weights and biases, excluding the training decoder.
-        metadata.update(architecture="tiny-linear-relu-v1", latent_size=latent, point_forecast="point",
-                        inference_macs=macs, inference_parameters=inference,
-                        trainable_parameters=inference + context * (latent + 1))
+        macs = latent * (context + output_size)
+        inference = macs + latent + output_size  # Weights and biases, excluding the training decoder.
+        metadata.update(architecture="tiny-linear-relu-v1", latent_size=latent,
+                         inference_macs=macs, inference_parameters=inference,
+                         trainable_parameters=inference + context * (latent + 1))
     elif settings.model == "linear-6lags":
-        metadata.update(lags_hours=list(LINEAR_LAGS), point_forecast="point", training_loss="masked_mse",
-                        inference_parameters=(len(LINEAR_LAGS) + 1) * horizon,
-                        inference_macs=len(LINEAR_LAGS) * horizon)
+        metadata.update(lags_hours=list(LINEAR_LAGS),
+                         inference_parameters=(len(LINEAR_LAGS) + 1) * output_size,
+                         inference_macs=len(LINEAR_LAGS) * output_size)
     elif settings.model in STATION_CONTROLS:
         metadata.update(adaptation="none", trainable_parameters=0, point_forecast="point")
         if settings.model == "seasonal-naive":
@@ -468,6 +531,11 @@ def model_metadata(geometry: dict, settings: RunSettings) -> dict:
             levels = getattr(config, "quantiles" if settings.model == "flowstate-r1" else "quantile_levels", None)
             metadata["quantiles"] = list(levels) if levels is not None else []
         if not is_zero_shot(settings):
+            metadata["training_loss"] = ({
+                "flowstate-r1": "mean_pinball",
+                "ttm-r3": "decomposed_pinball_mae",
+                "patchtst-fm-r2": "hamming_quantile_reconstruction",
+            }[settings.model] if settings.training_loss == "model-specific" else "masked_mse")
             targets = target_linears(_template(settings), settings.model, settings.lora_targets)
             if any(settings.lora_rank > min(layer.in_features, layer.out_features) for layer in targets.values()):
                 raise ValueError("El rango LoRA excede las dimensiones de una capa target; no se recorta.")
@@ -498,11 +566,20 @@ def restore_checkpoint(checkpoint: str | Path | dict) -> nn.Module:
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True) if not isinstance(checkpoint, dict) else checkpoint
     if payload.get("checkpoint_version") != 2:
         raise ValueError("Checkpoint antiguo incompatible con la adaptación interna.")
-    config = payload["settings"]
+    config = payload["settings"].copy()
     # Historical checkpoints remain usable for inference: their selection score
     # never affects the model architecture, weights, or forward pass.
     if config.get("selection-metric") in {"mae", "macro-mae"}:
-        config = config | {"selection-metric": "macro-mase"}
+        config["selection-metric"] = "macro-mase"
+    # Accept legacy setting names only when restoring a checkpoint.
+    if config.get("training-loss") == "model":
+        config["training-loss"] = "model-specific"
+    if "training-validation-metric" in config:
+        prior = config.pop("training-validation-metric")
+        config["epoch-control-metric"] = {
+            "mse": "validation-point-mse",
+            "forecast-loss": "same-forecast-loss-as-training",
+        }.get(prior, prior)
     settings = RunSettings.from_mapping(config)
     if payload["model"] != model_metadata(payload["geometry"], settings):
         raise ValueError("Metadatos/capas/revisión del checkpoint incompatibles.")

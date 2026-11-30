@@ -18,7 +18,7 @@ from fd_airquality.baselines import run_baseline
 from fd_airquality.data import load_client_data, prepare
 from fd_airquality.server_app import run_server
 from fd_airquality.settings import RunSettings
-from fd_airquality.task import train_local, training_validation_mse
+from fd_airquality.task import train_local, training_validation_mse, training_validation_score
 from fd_airquality.training_control import ContextSupervisionDataset, TrainingControl
 
 
@@ -28,7 +28,7 @@ from fd_airquality.training_control import ContextSupervisionDataset, TrainingCo
     {"lr_scheduler_patience": -1}, {"lr_scheduler_factor": 1.},
     {"lr_scheduler_factor": 0.}, {"min_learning_rate": 0.}, {"min_learning_rate": .1},
     {"pad_last_batch": 2}, {"federated_update_epochs": -1}, {"round_validation_max_hours": 23},
-    {"round_validation_fallback_epochs": 0}, {"round_validation_fallback_epochs": True},
+    {"training_loss": "unknown"}, {"epoch_control_metric": "unknown"},
 ])
 def test_training_control_settings_reject_invalid_values(options):
     with pytest.raises(ValueError):
@@ -104,6 +104,26 @@ def test_monitor_pools_observed_errors_and_station_scales():
     a.scale, b.scale = 2., 10.
     assert training_validation_mse(model, ConcatDataset([a, b]), RunSettings(), torch.device("cpu")) == 676.
     assert model.training
+
+
+def test_forecast_loss_monitor_pools_observed_targets_without_reconstruction():
+    from fd_airquality.models import make_model
+
+    settings = RunSettings(model="autoencoder-tiny", probabilistic=1, normalization="none", batch_size=1,
+                           epoch_control_metric="mqloss")
+    model = make_model({"context": 4, "horizon": 2}, settings).train()
+    x = torch.ones(2, 4)
+    y = torch.tensor([[0., torch.nan], [3., 5.]])
+    data = ConcatDataset([TensorDataset(x[:1], y[:1]), TensorDataset(x[1:], y[1:])])
+    expected = (1 + 2 + 4) / 6  # Initial deciles equal 1, and symmetric pinball averages to half the MAE.
+    with torch.no_grad():
+        model.reconstruction.bias.fill_(1e6)
+    assert training_validation_score(model, data, settings, torch.device("cpu")) == pytest.approx(expected)
+    assert training_validation_score(model, data, replace(settings, batch_size=2),
+                                     torch.device("cpu")) == pytest.approx(expected)
+    assert training_validation_score(model, data, replace(settings, epoch_control_metric="validation-point-mse"),
+                                     torch.device("cpu")) == pytest.approx(7.)
+    assert model.training and all(parameter.grad is None for parameter in model.parameters())
 
 
 def test_federated_validation_uses_each_rounds_tail_and_protects_fixed_scaler(
@@ -279,7 +299,10 @@ def test_training_paths_apply_patience_lr_and_preserve_all_arrivals(
     if mode != "centralized":
         assert train["learning-rate-final"].eq(settings.learning_rate / 4).all()
     run = json.loads((output / "run.json").read_text())
-    assert run["training_controls"]["monitor"] == "pooled_observed_mse_original_units"
+    expected = {"mean_pinball": "pinball" if model_name == "flowstate-r1" else "mqloss",
+                "masked_mse": "normalized-mse"}
+    assert run["training_controls"]["monitor"] == expected[run["model"]["training_loss"]]
+    assert train["training-validation-forecast-loss"].notna().all()
     assert run["training_budget"]["stages"] == (3 if mode == "federated" else 1)
     assert run["training_budget"]["optimizer_reset_each_stage"] is (mode == "federated")
     assert (output / "test_metrics.json").is_file()

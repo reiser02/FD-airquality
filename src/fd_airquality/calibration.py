@@ -13,14 +13,20 @@ from torch.utils.data import DataLoader
 from fd_airquality.data import WindowDataset
 from fd_airquality.missing import forecast
 from fd_airquality.models import AUTOENCODER_MODELS
+from fd_airquality.neural import forecast_quantile_levels
+from fd_airquality.probabilistic import DECILES
 
-ESTIMATED_LEVELS = tuple(i / 10 for i in range(1, 10))
+ESTIMATED_LEVELS = DECILES
 POINT_MODELS = (*AUTOENCODER_MODELS, "linear-6lags", "holt", "nlinear-point")
 SCALED_CRPS_PROTOCOL = "station_crps_divided_by_training_mase_scale_macro_v1"
 
 
 def calibration_enabled(settings) -> bool:
     return bool(settings.probabilistic and settings.calibrate_point_forecasts)
+
+
+def calibrated_point_model(settings) -> bool:
+    return settings.model in POINT_MODELS and not forecast_quantile_levels(settings)
 
 
 def _validation_bounds(geometry, artifact) -> tuple[int, int]:
@@ -149,7 +155,7 @@ def forecast_calibration(model, artifact, geometry, client, settings, device) ->
         return None
     if settings.model == "seasonal-naive" and "validation_scale_start" in client:
         return seasonal_calibration(artifact, geometry, client, settings.calibration_min_pairs)
-    if settings.model in POINT_MODELS:
+    if calibrated_point_model(settings):
         return point_calibration(model, artifact, geometry, settings, device)
     return None
 

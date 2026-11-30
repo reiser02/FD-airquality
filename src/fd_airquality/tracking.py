@@ -22,15 +22,15 @@ from fd_airquality.arrival import round_epoch_limit
 from fd_airquality.artifacts import file_digest
 from fd_airquality.calibration import (
     ESTIMATED_LEVELS,
-    POINT_MODELS,
     SCALED_CRPS_PROTOCOL,
+    calibrated_point_model,
     calibration_enabled,
 )
 from fd_airquality.gateways import TOPOLOGY_FILENAME
 from fd_airquality.lightweight import STATION_CONTROLS
 from fd_airquality.missing import resolve_missing_policy
-from fd_airquality.models import GRANITE, model_metadata
-from fd_airquality.neural import trained_quantiles
+from fd_airquality.models import GRANITE, epoch_control_monitor, model_metadata
+from fd_airquality.neural import forecast_quantile_levels
 from fd_airquality.probabilistic import MEDIAN_ANCHORED_REARRANGEMENT
 from fd_airquality.run_logging import flush_run_logs
 from fd_airquality.settings import FEDERATED_MODES, GATEWAY_MODE, ZERO_SHOT, RunSettings
@@ -177,18 +177,19 @@ def uncertainty_protocol(settings: RunSettings, metadata: dict) -> dict:
     native = metadata.get("quantiles", []) if settings.probabilistic else []
     calibrated = calibration_enabled(settings)
     method = "native" if native else "none"
-    if calibrated and settings.model in POINT_MODELS:
+    if calibrated and calibrated_point_model(settings):
         method = "empirical_residual_quantiles_by_lead"
     elif calibrated and settings.model == "seasonal-naive":
         method = "gaussian_seasonal_residuals_from_train"
     levels = list(ESTIMATED_LEVELS) if method not in {"native", "none"} else native
     return {
-        "crps": "quantile_integral_trapezoid_constant_tails_approximation",
+        "crps": "decile_integral_trapezoid_constant_tails_approximation",
+        "crps_quantile_levels": list(ESTIMATED_LEVELS) if levels else [],
         "scaled_crps": SCALED_CRPS_PROTOCOL,
         "truth": "canonical_observed_original_units",
         "quantile_source": method,
         "quantile_levels": levels,
-        "quantile_postprocessing": MEDIAN_ANCHORED_REARRANGEMENT if trained_quantiles(settings) else "none",
+        "quantile_postprocessing": MEDIAN_ANCHORED_REARRANGEMENT if forecast_quantile_levels(settings) else "none",
         "validation_partition": "first_half_selection_second_half_calibration" if calibrated else "full_selection",
         "calibration_min_pairs": settings.calibration_min_pairs if calibrated else None,
         "calibration_sparse_leads": ("pool_nearest_leads_same_station_one_residual_per_target_time"
@@ -280,7 +281,7 @@ def write_run(output: Path, settings: RunSettings, manifest: dict, mode: str) ->
         },
         "training_controls": {
             "scope": "local_epochs_per_stage_or_round" if federated else ("single_fit" if stages else None),
-            "monitor": "pooled_observed_mse_original_units",
+            "monitor": epoch_control_monitor(settings) if stages else None,
             "early_stopping": settings.early_stopping,
             "patience": settings.early_stopping_patience,
             "min_delta": settings.early_stopping_min_delta,
@@ -345,7 +346,8 @@ class RunTracker:
         stages = training_stage_count(settings, self.mode)
         federated_training = self.mode in FEDERATED_MODES and bool(stages)
         if stages:
-            keys.extend(("local_epochs", "batch_size", "pad_last_batch", "learning_rate", "weight_decay"))
+            keys.extend(("local_epochs", "batch_size", "pad_last_batch", "learning_rate", "weight_decay",
+                         "training_loss"))
         if federated_training:
             keys.extend(("num_server_rounds", "strategy"))
             if settings.strategy == "fedprox":
@@ -361,6 +363,8 @@ class RunTracker:
             "num_clients": len(self.manifest["clients"]),
             "missing_policy": resolve_missing_policy(settings.model, settings.missing_policy, settings.missing_policies),
         }
+        if stages:
+            params["epoch_control_metric"] = epoch_control_monitor(settings)
         if self.mode == GATEWAY_MODE:
             params.update({"num_clients": settings.gateway_num_clients,
                            "num_stations": len(self.manifest["clients"]),
@@ -370,7 +374,7 @@ class RunTracker:
             params["arrival_period_hours"] = settings.arrival_period_hours
             if settings.arrival_period_hours and settings.num_server_rounds > 1:
                 params["federated_update_epochs"] = round_epoch_limit(geometry, settings, 2)
-        for key in ("revision", "inference_parameters", "inference_macs"):
+        for key in ("revision", "inference_parameters", "inference_macs", "training_loss"):
             if key in metadata:
                 params[f"model.{key}"] = metadata[key]
         protocol = uncertainty_protocol(settings, metadata)

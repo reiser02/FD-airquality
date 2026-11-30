@@ -5,7 +5,6 @@ import pytest
 import torch
 
 from fd_airquality.baselines import run_baseline
-from fd_airquality.models import AUTOENCODER_MODELS
 from fd_airquality.probabilistic import MEDIAN_ANCHORED_REARRANGEMENT
 from fd_airquality.settings import RunSettings
 
@@ -29,14 +28,10 @@ def test_classical_baselines_write_test_metrics_and_checkpoints(prepared, tmp_pa
     assert test["num-examples"].tolist() == [client["num_test_windows"] for client in clients]
     assert not (output / "mlflow.json").exists()
     protocol = json.loads((output / "run.json").read_text())["probabilistic_protocol"]
-    if model in AUTOENCODER_MODELS:
-        assert protocol["quantile_postprocessing"] == "none"
-        assert not {"quantile-raw-crossings", "crps"} & results["test"].keys()
-    else:
-        assert protocol["quantile_postprocessing"] == MEDIAN_ANCHORED_REARRANGEMENT
-        assert results["test"]["quantile-crossings"] == 0
-        assert results["test"]["quantile-raw-crossings"] == test["quantile-raw-crossings"].sum() > 0
-        assert results["test"]["interval-90-mean-width"] >= 0
+    assert protocol["quantile_postprocessing"] == MEDIAN_ANCHORED_REARRANGEMENT
+    assert results["test"]["quantile-crossings"] == 0
+    assert results["test"]["quantile-raw-crossings"] == test["quantile-raw-crossings"].sum()
+    assert results["test"]["interval-80-mean-width"] >= 0
     if mode == "local":
         assert results["selected_round"] is None
         stages = test["round"].tolist()
@@ -132,7 +127,7 @@ def test_foundation_controls_use_internal_adapters_on_identical_global_test(
     path, manifest = global_prepared
     output = run_baseline(RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), model=model,
         adaptation=algorithm, lora_targets="proj", num_server_rounds=1, batch_size=32,
-        mlflow_tracking_uri="disabled"), mode)
+        training_loss="reference" if model != "flowstate-r1" else "model-specific", mlflow_tracking_uri="disabled"), mode)
     result = json.loads((output / "test_metrics.json").read_text())
     prefix = "station_" if mode == "local" else ""
     assert result["selection_metric"] == f"{prefix}validation_macro-mase"

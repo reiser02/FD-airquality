@@ -85,3 +85,19 @@ def test_real_native_missing_histories_and_masked_targets(name, padded):
     if name != "ttm-r3":
         assert quantiles.shape == (2, 12, len(levels))
         assert torch.isfinite(quantiles).all()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("FD_AIRQUALITY_REAL_MODELS") != "1", reason="Loads pinned TTM-R3")
+def test_ttm_loss_agrees_with_ibm_on_complete_windows():
+    settings = RunSettings(model="ttm-r3")
+    configure_torch(settings, 42)
+    model = make_model({"context": 90, "horizon": 30}, settings).eval()
+    x = torch.sin(torch.arange(180, dtype=torch.float32).reshape(2, 90) / 5)
+    y = torch.cos(torch.arange(60, dtype=torch.float32).reshape(2, 30) / 5)
+    with torch.no_grad():
+        objective, _ = model.training_objective(x, y)
+        inputs = model._backbone_inputs(x, "native")
+        targets = model.scaler.scaler(y, model.scaler.x_shift, model.scaler.x_scale)
+        expected = model.backbone(**(inputs | {"future_values": targets.unsqueeze(-1), "return_loss": True})).loss
+    torch.testing.assert_close(objective, expected)

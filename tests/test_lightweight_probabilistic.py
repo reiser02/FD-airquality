@@ -77,7 +77,9 @@ def test_linear_lags_and_nlinear_point_have_small_point_heads_even_with_probabil
     assert model_metadata(geometry, point)["training_loss"] == "masked_mse"
     assert sum(parameter.numel() for parameter in fitted.parameters()) == 1092
     probabilistic = make_model(geometry, replace(point, model="nlinear"))
-    assert len(probabilistic.forecast_distribution(values)[2]) == 19
+    assert len(probabilistic.forecast_distribution(values)[2]) == 9
+    reference = make_model(geometry, replace(point, model="nlinear", training_loss="reference"))
+    assert len(reference.forecast_distribution(values)[2]) == 19
 
 
 def test_station_controls_are_not_duplicated_by_seed_or_federated_modes():
@@ -106,6 +108,18 @@ def test_scaled_crps_preserves_standard_crps_and_equals_mase_for_degenerate_fore
     assert original["block-20261123-scaled-crps-target-count"] == 1
     assert original["block-20261122-scaled-crps-error-sum"] == pytest.approx(3.)
     assert "scaled-crps" not in quantile_statistics(actual, quantiles, levels)
+
+
+def test_crps_comparison_uses_only_common_deciles():
+    from fd_airquality.probabilistic import DECILES
+
+    levels = np.arange(1, 20) / 20
+    target = np.array([[0.]])
+    predictions = np.arange(19)[None, None, :]
+    using_deciles = quantile_statistics(target, predictions[..., 1::2], DECILES)
+    using_full_grid = quantile_statistics(target, predictions, levels, crps_levels=DECILES)
+    assert using_full_grid["crps"] == using_deciles["crps"]
+    assert using_full_grid["quantile-count"] == 19
 
 
 def test_panel_scaled_crps_is_macro_and_requires_complete_common_support():
@@ -147,7 +161,7 @@ def test_calibration_and_selection_cannot_share_targets_or_read_test(global_prep
     _, artifact = load_client_data(str(path), 0)
     geometry = manifest["geometry"]
     settings = RunSettings(model="autoencoder-tiny", probabilistic=1, calibrate_point_forecasts=1,
-                           calibration_min_pairs=2)
+                           calibration_min_pairs=2, training_loss="reference")
     selection = validation_view(artifact, geometry, settings)
     calibration = validation_view(artifact, geometry, settings, calibration=True)
     assert selection.target_time_bounds()[1] < calibration.target_time_bounds()[0]
@@ -183,7 +197,7 @@ def test_point_calibration_places_fresh_model_on_evaluation_device(global_prepar
     _, artifact = load_client_data(str(path), 0)
     geometry = manifest["geometry"]
     settings = RunSettings(model="autoencoder", probabilistic=1, calibrate_point_forecasts=1,
-                           calibration_min_pairs=2)
+                           calibration_min_pairs=2, training_loss="reference")
     model = make_model(geometry, settings)
     move = Mock(wraps=model.to)
     monkeypatch.setattr(model, "to", move)
@@ -245,7 +259,7 @@ def test_light_models_backtest_publishes_calibrated_metrics_and_one_summary(
     assert scores["macro-scaled-crps"].notna().all()
     assert scores["macro-scaled-crps-stations"].eq(2).all()
     assert scores["interval-80-coverage"].between(0, 1).all()
-    assert sorted(scores["quantile_levels"].map(json.loads).map(len).unique()) == [9, 19]
+    assert sorted(scores["quantile_levels"].map(json.loads).map(len).unique()) == [9]
     artifacts = Path(progress["weekly_leaderboard"])
     assert (artifacts / "macro-scaled-crps_heatmap.png").is_file()
     assert (artifacts / "standings.csv").is_file()

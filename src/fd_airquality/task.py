@@ -22,7 +22,12 @@ from fd_airquality.missing import (
     forecast_distribution_with_raw,
     resolve_missing_policy,
 )
-from fd_airquality.models import ForecastAutoencoder, make_model, shared_state  # noqa: F401
+from fd_airquality.models import (
+    ForecastAutoencoder,
+    epoch_control_monitor,
+    make_model,  # noqa: F401
+    shared_state,
+)
 from fd_airquality.run_logging import report_progress
 from fd_airquality.settings import RunSettings
 from fd_airquality.training_control import (
@@ -127,6 +132,7 @@ def train_local(
         if validation_data is None or not len(validation_data):
             raise ValueError("Early stopping/scheduler requieren una validación interna observada, nunca el test.")
         control = TrainingControl(model, optimizer, settings)
+        monitor = epoch_control_monitor(settings)
     microbatch_size = _microbatch_size(settings, device)
     optimizer_steps = 0
     window_occurrences = selected_targets = 0
@@ -214,11 +220,12 @@ def train_local(
         if not targets:
             raise ValueError("No hay targets de entrenamiento observados; no se puede optimizar.")
         report_progress("train", f"epoch={epoch}/{settings.local_epochs} batches={len(loader)}/{len(loader)} "
+                        f"forecast_loss_normalized={total_objective / targets:.6g} "
                         f"mse_normalized={total_squared_error / targets:.6g}")
         if control is not None:
-            score = training_validation_mse(model, validation_data, settings, device)
+            score = training_validation_score(model, validation_data, settings, device)
             stop = control.observe(epoch, score)
-            report_progress("training-validation", f"epoch={epoch} mse={score:.6g} "
+            report_progress("training-validation", f"epoch={epoch} {monitor}={score:.6g} "
                             f"lr={optimizer.param_groups[0]['lr']:.6g} patience={control.bad_epochs}/"
                             f"{settings.early_stopping_patience} stop={stop}")
             if stop:
@@ -253,7 +260,8 @@ def train_local(
         "best-epoch": control.best_epoch if control is not None else epochs_completed,
     }
     if control is not None:
-        metrics["training-validation-mse"] = control.best_score
+        metric_key = "mse" if monitor == "validation-point-mse" else "forecast-loss"
+        metrics[f"training-validation-{metric_key}"] = control.best_score
         metrics["training-validation-windows"] = len(validation_data)
     metrics["train-objective-normalized"] = total_objective / targets
     if hasattr(dataset, "candidate_windows"):
@@ -292,6 +300,30 @@ def training_validation_mse(model, dataset, settings, device) -> float:
     model.eval()
     try:
         error, count = _training_validation_totals(model, dataset, settings, device)
+    finally:
+        model.train(was_training)
+    if not count:
+        raise ValueError("La validación de entrenamiento no tiene targets observados.")
+    return error / count
+
+
+@torch.no_grad()
+def training_validation_score(model, dataset, settings, device) -> float:
+    if epoch_control_monitor(settings) == "validation-point-mse" or not hasattr(model, "training_objective"):
+        return training_validation_mse(model, dataset, settings, device)
+    was_training = model.training
+    model.eval()
+    try:
+        policy = resolve_missing_policy(settings.model, settings.missing_policy, settings.missing_policies)
+        loader = DataLoader(dataset, batch_size=_microbatch_size(settings, device), num_workers=0,
+                            generator=torch.Generator().manual_seed(settings.seed))
+        error, count = 0., 0
+        for inputs, actual in loader:
+            observed = int(torch.isfinite(actual).sum())
+            if observed:
+                loss, _ = model.training_objective(inputs.to(device), actual.to(device), missing_policy=policy)
+                error += float(loss) * observed
+                count += observed
     finally:
         model.train(was_training)
     if not count:
@@ -409,7 +441,7 @@ def evaluate_local(
     stats["probabilistic-available"] = int(provided)
     if provided:
         from fd_airquality.calibration import ESTIMATED_LEVELS
-        from fd_airquality.probabilistic import quantile_statistics
+        from fd_airquality.probabilistic import DECILES, quantile_statistics
 
         raw = np.concatenate(raw_quantile_batches) if raw_quantile_batches else None
         if quantile_batches:
@@ -418,7 +450,7 @@ def evaluate_local(
             values = prediction[..., None] + calibration.offsets
             quantile_levels = ESTIMATED_LEVELS
         stats.update(quantile_statistics(actual, values, quantile_levels, raw_quantiles=raw,
-                                         seasonal_scale=scale, origin_days=days))
+                                         seasonal_scale=scale, origin_days=days, crps_levels=DECILES))
     if days is not None:
         for day in np.unique(days):
             stats[f"block-{day}-observed-target-count"] = int(observed[days == day].sum())

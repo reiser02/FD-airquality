@@ -98,14 +98,14 @@ mompean-csv = "data/raw/mompean/mompean_horario.csv"
 num-server-rounds = 5
 # Máximo de épocas en el ajuste inicial federado o en el ajuste único local/centralizado.
 local-epochs = 40
-# 1 permite parar por MSE de validación interna; 0 desactiva la parada.
+# 1 permite parar según la métrica de validación interna; 0 desactiva la parada.
 # Ni la parada ni el scheduler se aplican con local-epochs = 1.
 early-stopping = 1
 # Épocas consecutivas sin mejora antes de parar y restaurar los mejores pesos.
 early-stopping-patience = 7
-# Mejora absoluta mínima de MSE (unidades al cuadrado), también usada por el scheduler.
+# Mejora absoluta mínima de la métrica interna, también usada por el scheduler.
 early-stopping-min-delta = 0.0
-# "plateau" usa ReduceLROnPlateau de PyTorch con ese MSE; "none" lo desactiva.
+# "plateau" usa ReduceLROnPlateau de PyTorch; "none" lo desactiva.
 lr-scheduler = "plateau"
 # El LR baja cuando las épocas sin mejora superan esta paciencia (0: en la primera).
 lr-scheduler-patience = 2
@@ -180,6 +180,9 @@ fair-lambda = 1.0
 # Métrica de validación para elegir el mejor checkpoint: "macro-mase" o "macro-rmsse".
 # Menor es mejor; en métricas macro, las estaciones con escala definida pesan igual.
 selection-metric = "macro-mase"
+# Pérdida que actualiza los pesos: multicuantil en modelos probabilísticos ligeros,
+# objetivo propio en Granite o MSE en controles puntuales. "reference" usa los objetivos anteriores.
+training-loss = "model-specific"
 # Intervalo positivo en segundos entre señales de actividad; no estima el avance.
 heartbeat-seconds = 60.0
 # Nivel de detalle de los logs: DEBUG, INFO, WARNING o ERROR.
@@ -192,7 +195,7 @@ missing-policy = "auto"
 # 1 activa el modo determinista de PyTorch; 0 no lo fuerza.
 # No se promete reproducibilidad bit a bit entre dispositivos.
 deterministic = 0
-# 1 entrena cuantiles de MLP/NHITS/NLinear (no nlinear-point) y evalúa los nativos de Granite.
+# 1 entrena deciles en los modelos probabilísticos y evalúa los cuantiles nativos de Granite.
 probabilistic = 1
 # Los modelos puntuales conservan el entrenamiento: la segunda mitad de la
 # validación se reserva normalmente para calibrar cuantiles tras seleccionar los pesos.
@@ -222,6 +225,22 @@ training-data-availability-threshold = [0.0, 0.0]
 arrival-period-hours = 240
 # Tope adicional de épocas solo para rondas federadas con bloques nuevos. 0 usa local-epochs.
 federated-update-epochs = 20
+
+[run.epoch-control-metric]
+# Métrica de validación para early stopping y scheduler. Por defecto se mide
+# la pérdida de pronóstico de cada modelo, sin la reconstrucción auxiliar del autoencoder.
+# Las entradas point/quantile eligen según la salida con la que se entrena el modelo.
+# Para vigilar el MSE puntual en unidades originales, usa --epoch-control-metric validation-point-mse.
+mlp = { point = "normalized-mse", quantile = "mqloss" }
+nhits = { point = "normalized-mse", quantile = "mqloss" }
+nlinear = { point = "normalized-mse", quantile = "mqloss" }
+autoencoder = { point = "normalized-mse", quantile = "mqloss" }
+autoencoder-tiny = { point = "normalized-mse", quantile = "mqloss" }
+linear-6lags = { point = "normalized-mse", quantile = "mqloss" }
+nlinear-point = "normalized-mse"
+flowstate-r1 = "pinball"
+ttm-r3 = "ttm-decomposed-pinball-mae"
+patchtst-fm-r2 = "patchtst-hamming-pinball"
 
 [missing]
 # Política de contexto por modelo cuando missing-policy = "auto"; nunca se imputan targets.

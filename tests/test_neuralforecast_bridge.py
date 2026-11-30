@@ -56,7 +56,7 @@ def test_package_models_masks_losses_and_scalers_are_used(model_name, probabilis
     point, quantiles, levels, raw = model.forecast_distribution_with_raw(x)
     assert point.shape == y.shape and torch.isfinite(point).all()
     if probabilistic:
-        assert quantiles.shape == (2, 3, 19) and len(levels) == 19
+        assert quantiles.shape == (2, 3, 9) and len(levels) == 9
         assert (quantiles.diff(dim=-1) >= 0).all()
         torch.testing.assert_close(point, raw[..., levels.index(.5)], atol=0, rtol=0)
         torch.testing.assert_close(point, quantiles[..., levels.index(.5)], atol=0, rtol=0)
@@ -153,7 +153,7 @@ def test_neural_losses_have_no_gradient_on_missing_targets(probabilistic):
     x = torch.tensor([[0., float("nan"), 2., 3.]])
     y = torch.tensor([[2., float("nan"), 4.]])
     _batch, target, mask = model._prepare(x, y)
-    shape = (1, 3, 1, 19) if probabilistic else (1, 3, 1)
+    shape = (1, 3, 1, 9) if probabilistic else (1, 3, 1)
     predictions = torch.randn(*shape, requires_grad=True)
     loss = model.module.loss(y=target, y_hat=predictions, mask=mask)
     loss.backward()

@@ -451,7 +451,8 @@ def test_foundation_algorithms_complete_flower_rounds_and_checkpoint_history(
     path, manifest = global_prepared
     settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), model=model,
                            adaptation=algorithm, lora_targets="proj", batch_size=32,
-                            num_server_rounds=2, arrival_period_hours=48, fair_iterations=5, mlflow_tracking_uri="disabled")
+                           training_loss="reference" if model != "flowstate-r1" else "model-specific",
+                           num_server_rounds=2, arrival_period_hours=48, fair_iterations=5, mlflow_tracking_uri="disabled")
     output = run_server(flower_grid(settings, len(manifest["clients"])), settings)
     result = json.loads((output / "test_metrics.json").read_text())
     assert result["selection_metric"] == "validation_macro-mase"

@@ -78,6 +78,9 @@ def forecast(model, inputs: torch.Tensor, settings) -> torch.Tensor:
 
 
 def forecast_distribution(model, inputs: torch.Tensor, settings):
+    if hasattr(model, "forecast_distribution_with_raw"):
+        policy = resolve_missing_policy(settings.model, settings.missing_policy, settings.missing_policies)
+        return model.forecast_distribution_with_raw(inputs, missing_policy=policy)[:3]
     policy = resolve_missing_policy(settings.model, settings.missing_policy, settings.missing_policies)
     if getattr(model, "handles_missing_context", False) and hasattr(model, "forecast_distribution"):
         return model.forecast_distribution(inputs, missing_policy=policy)

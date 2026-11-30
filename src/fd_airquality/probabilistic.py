@@ -6,6 +6,27 @@ import numpy as np
 import torch
 
 MEDIAN_ANCHORED_REARRANGEMENT = "sort_tails_clip_at_median_v1"
+DECILES = tuple(i / 10 for i in range(1, 10))
+
+
+def multi_quantile_loss(levels):
+    from neuralforecast.losses.pytorch import MQLoss
+
+    loss = MQLoss(quantiles=list(levels))
+    # Quantile levels are configuration, not weights to save or aggregate.
+    quantiles = loss.quantiles.detach()
+    del loss.quantiles
+    loss.register_buffer("quantiles", quantiles, persistent=False)
+    return loss
+
+
+def masked_forecast_loss(point, target, mask, *, loss=None, quantiles=None, levels=()):
+    """NeuralForecast loss on normalized observed targets, with point MSE for diagnostics."""
+    squared = (point[mask] - target[mask]).square()
+    if loss is None:
+        return squared.mean(), squared.sum()
+    objective = loss(y=target.unsqueeze(-1), y_hat=quantiles.unsqueeze(-2), mask=mask.unsqueeze(-1))
+    return objective / len(levels), squared.sum()
 
 
 def rearrange_around_median(quantiles: torch.Tensor, median_index: int) -> torch.Tensor:
@@ -18,7 +39,7 @@ def rearrange_around_median(quantiles: torch.Tensor, median_index: int) -> torch
 
 def quantile_statistics(
     actual: np.ndarray, quantiles: np.ndarray, levels, *, raw_quantiles: np.ndarray | None = None,
-    seasonal_scale: float = 0., origin_days: np.ndarray | None = None,
+    seasonal_scale: float = 0., origin_days: np.ndarray | None = None, crps_levels=None,
 ) -> dict:
     levels = np.asarray(levels, dtype=float)
     if (quantiles.shape != actual.shape + (len(levels),) or len(levels) < 2
@@ -33,8 +54,19 @@ def quantile_statistics(
     pinball = np.maximum(levels * delta, (levels - 1) * delta)
     # Trapezoidal quadrature over [0,1], with constant quantile tails. Retain
     # crossing diagnostics; do not silently sort or claim exact continuous CRPS.
-    grid = np.r_[0., levels, 1.]
-    errors = np.column_stack([delta[:, 0], delta, delta[:, -1]])
+    if crps_levels is not None:
+        # Score identical levels, interpolating in the quantile function when
+        # an explicitly selected checkpoint reports a different native grid.
+        insertion = np.searchsorted(levels, crps_levels)
+        upper = insertion.clip(0, len(levels) - 1)
+        lower = (insertion - 1).clip(0, len(levels) - 1)
+        width = levels[upper] - levels[lower]
+        fraction = np.divide(crps_levels - levels[lower], width, out=np.zeros_like(width), where=width > 0)
+        crps_delta = delta[:, lower] + fraction * (delta[:, upper] - delta[:, lower])
+    else:
+        crps_levels, crps_delta = levels, delta
+    grid = np.r_[0., crps_levels, 1.]
+    errors = np.column_stack([crps_delta[:, 0], crps_delta, crps_delta[:, -1]])
     integrand = np.maximum(grid * errors, (grid - 1) * errors)
     crps = 2 * np.trapezoid(integrand, grid, axis=1)
     stats = {
