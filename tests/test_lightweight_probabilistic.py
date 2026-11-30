@@ -160,6 +160,24 @@ def test_calibration_and_selection_cannot_share_targets_or_read_test(global_prep
     np.testing.assert_array_equal(before.offsets, after.offsets)
 
 
+def test_validation_without_early_observations_keeps_a_window_for_selection(global_prepared):
+    path, manifest = global_prepared
+    _, artifact = load_client_data(str(path), 0)
+    geometry = manifest["geometry"]
+    start, end = (pd.Timestamp(geometry[key]) for key in ("validation_start", "test_start"))
+    midpoint = (start + (end - start) / 2).value
+    starts = artifact["validation_starts"]
+    late_starts = starts[artifact["timestamps"][starts + geometry["context"]] >= midpoint]
+    sparse = artifact | {"validation_starts": late_starts}
+    settings = RunSettings(probabilistic=1, calibrate_point_forecasts=1)
+    selection = validation_view(sparse, geometry, settings)
+    calibration = validation_view(sparse, geometry, settings, calibration=True)
+
+    np.testing.assert_array_equal(selection.starts, late_starts[:1])
+    assert selection.target_time_bounds()[1] < calibration.target_time_bounds()[0]
+    assert calibration.target_time_bounds()[1] < end.value
+
+
 def test_point_calibration_places_fresh_model_on_evaluation_device(global_prepared, monkeypatch):
     path, manifest = global_prepared
     _, artifact = load_client_data(str(path), 0)

@@ -43,11 +43,16 @@ def validation_view(artifact, geometry, settings, *, calibration=False):
     cut = start + ((end - start) // hour // 2) * hour
     times = artifact["timestamps"]
     starts = artifact["validation_starts"]
+    target_ends = times[starts + context + horizon - 1]
+    # A station can have observations only after the nominal midpoint. Keep
+    # the first eligible window for selection and calibrate only on later labels.
+    if len(target_ends):
+        cut = max(cut, min(end, int(target_ends.min()) + hour))
     if calibration:
-        keep = (times[starts + context] >= cut) & (times[starts + context + horizon - 1] < end)
+        keep = (times[starts + context] >= cut) & (target_ends < end)
         upper = end
     else:
-        keep = times[starts + context + horizon - 1] < cut
+        keep = target_ends < cut
         upper = cut
     # Discard every window that would use labels on both sides of the split.
     size = int(np.searchsorted(times, upper))

@@ -199,7 +199,8 @@ deterministic = 0
 # 1 entrena cuantiles de MLP/NHITS/NLinear (no nlinear-point) y evalúa los nativos de Granite.
 probabilistic = 1
 # Los modelos puntuales conservan el entrenamiento: la segunda mitad de la
-# validación se reserva para calibrar cuantiles después de seleccionar los pesos.
+# validación se reserva normalmente para calibrar cuantiles tras seleccionar los pesos.
+# Si la primera mitad no tiene ventanas, se usa la primera disponible para selección.
 calibrate-point-forecasts = 1
 # Soporte mínimo por horizonte; si hay pocos datos se añaden retardos vecinos
 # de la misma estación sin contar dos veces una hora. No se puntúa un panel parcial.

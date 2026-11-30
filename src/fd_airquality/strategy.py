@@ -344,8 +344,8 @@ class AuditedStrategy(Strategy):
         client = self.manifest["clients"][partition]
         geometry = self.manifest["geometry"]
         horizon = geometry["horizon"]
-        selection_half = split == "validation" and calibration_enabled(self.settings)
-        dynamic = selection_half or split == "train" and (
+        selection_subset = split == "validation" and calibration_enabled(self.settings)
+        dynamic = selection_subset or split == "train" and (
             self.progressive or self.settings.training_data_availability_threshold != "0.0"
             or self.settings.training_availability != "{}")
         available = client[f"num_{split}_windows"]
@@ -380,12 +380,12 @@ class AuditedStrategy(Strategy):
                 if (not examples <= support <= min(limit * horizon, client["num_train_targets"])
                         or (not dynamic and limit == available and support != client["num_train_targets"])):
                     raise ValueError("Número de targets de entrenamiento incoherente.")
-        elif selection_half:
+        elif selection_subset:
             maximum = client.get("num_validation_targets", available * horizon)
             support = (examples, metrics["num-targets"])
             if (not 0 < examples <= support[1] <= min(examples * horizon, maximum)
                     or self.validation_support.setdefault(partition, support) != support):
-                raise ValueError("Soporte de selección incoherente en la primera mitad de validación.")
+                raise ValueError("Soporte de selección incoherente en el tramo de validación anterior a calibración.")
         elif metrics["num-targets"] != client.get(f"num_{split}_targets", examples * horizon):
             raise ValueError("Número de targets incoherente.")
 

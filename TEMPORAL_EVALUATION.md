@@ -419,10 +419,12 @@ No se obliga a los modelos a emitir nueve cuantiles: se conserva su rejilla.
 `run.json`, `comparison.csv` y MLflow registran los niveles y `compare` advierte
 si difieren. El error de aproximación puede variar con la rejilla.
 
-Con `calibrate-point-forecasts = 1` y `probabilistic = 1`, la primera mitad de
-validación elige el checkpoint de todos los candidatos. La segunda mitad
+Con `calibrate-point-forecasts = 1` y `probabilistic = 1`, el tramo inicial de
+validación elige el checkpoint de todos los candidatos. El tramo posterior
 calibra la incertidumbre de los predictores puntuales, sin cambiar sus pesos
-ni su pronóstico puntual. No se usan horizontes que crucen el corte; test
+ni su pronóstico puntual. El corte se fija en la mitad del periodo. Si una
+estación no tiene ventanas completas antes del corte, este se desplaza hasta
+justo después de su primera ventana disponible. No se usan horizontes que crucen el corte; test
 se mantiene intacto. La reserva puede cambiar qué época o checkpoint se
 selecciona respecto a usar toda la validación, pero ni los cuantiles ni
 el CRPS retroalimentan el ajuste. En cada estación y horizonte se añaden al punto los
