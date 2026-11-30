@@ -34,7 +34,7 @@ uv run ruff check src tests
 
 La configuración raíz prepara cuatro folds, usa todas las estaciones elegibles y
 ejecuta el backtest con una sola semilla (`42`). Para una prueba acotada usa
-`--config experiments/smoke.toml`;
+`--config tests/integration/smoke.toml`;
 indica explícitamente el manifest que imprime `prepare-backtest`. El backtest
 no se ejecuta al instalar.
 
@@ -110,8 +110,8 @@ modes = ["local", "centralized", "federated"]
 # Usa el archivo predeterminado; este argumento prevalece sobre sus valores:
 uv run fd-airquality backtest --num-server-rounds 2
 # Usa solo este otro archivo, sin heredar fd-airquality.toml:
-uv run fd-airquality prepare-backtest --config experiments/smoke.toml
-uv run fd-airquality backtest --config experiments/smoke.toml \
+uv run fd-airquality prepare-backtest --config tests/integration/smoke.toml
+uv run fd-airquality backtest --config tests/integration/smoke.toml \
   --manifest data/smoke_backtests/<preparacion>/backtest_manifest.json
 ```
 
@@ -591,8 +591,8 @@ con `--no-weekly-leaderboard`. `plot --weekly` no reentrena ni requiere MLflow.
 ### Prueba de integración con pocas estaciones
 
 ```bash
-uv run fd-airquality prepare-backtest --config experiments/smoke.toml --folds 1
-uv run fd-airquality backtest --config experiments/smoke.toml \
+uv run fd-airquality prepare-backtest --config tests/integration/smoke.toml --folds 1
+uv run fd-airquality backtest --config tests/integration/smoke.toml \
   --manifest data/smoke_backtests/<preparacion>/backtest_manifest.json \
   --num-server-rounds 1
 ```

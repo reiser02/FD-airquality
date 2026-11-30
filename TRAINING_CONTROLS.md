@@ -341,9 +341,9 @@ sin `selection.json`.
 
 ```bash
 FD_AIRQUALITY_REAL_MODELS=1 uv run --frozen pytest -q --tb=short
-uv run --frozen python experiments/validate_training_controls.py \
+uv run --frozen python tests/integration/validate_training_controls.py \
   --raw-root <directorio_de_CSV_originales> --window-padding both
-uv run --frozen python experiments/validate_training_controls.py \
+uv run --frozen python tests/integration/validate_training_controls.py \
   --raw-root <directorio_de_CSV_originales> --window-padding none
 ```
 

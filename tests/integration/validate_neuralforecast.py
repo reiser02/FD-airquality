@@ -1,7 +1,7 @@
 """Bounded real-CLI integration check; never the full scientific experiment.
 
 Run from the repository root:
-uv run --frozen python experiments/validate_neuralforecast.py --foundations
+uv run --frozen python tests/integration/validate_neuralforecast.py --foundations
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ def verify_backtest(output: Path, *, classical: bool) -> dict:
         for path in json.loads((comparison / "comparison.json").read_text())["runs"]:
             run_path = Path(path)
             run = json.loads((run_path / "run.json").read_text())
-            package = Path(__file__).resolve().parents[1] / "src" / "fd_airquality"
+            package = Path(__file__).resolve().parents[2] / "src" / "fd_airquality"
             assert run["application_sources"] == {
                 item.name: file_digest(item) for item in sorted(package.glob("*.py"))
             }
@@ -240,31 +240,32 @@ def main() -> None:
 
     save()
     try:
+        config = str(Path(__file__).resolve().with_name("smoke.toml"))
         data = root / "prepared"
-        run_cli(root, "prepare", "prepare-backtest", "--config", "experiments/smoke.toml",
+        run_cli(root, "prepare", "prepare-backtest", "--config", config,
                 "--output", str(data), "--folds", "2")
         family_path, = data.glob("*/backtest_manifest.json")
         report["manifest"] = str(family_path)
         results = root / "classical"
-        run_cli(root, "classical", "backtest", "--config", "experiments/smoke.toml",
+        run_cli(root, "classical", "backtest", "--config", config,
                 "--manifest", str(family_path), "--output-dir", str(results), "--stage", "all")
         backtest, = results.glob("backtest_*")
         report["classical"] = verify_backtest(backtest, classical=True)
         save()
         if args.foundations:
             results = root / "foundation"
-            run_cli(root, "foundation", "backtest", "--config", "experiments/smoke.toml",
+            run_cli(root, "foundation", "backtest", "--config", config,
                     "--manifest", str(family_path), "--output-dir", str(results), "--stage", "all",
                     "--models", "ttm-r3", "--modes", "federated", "--adaptations", "flora",
                     "--num-server-rounds", "2", "--probabilistic", "0")
             backtest, = results.glob("backtest_*")
             report["foundation"] = verify_backtest(backtest, classical=False)
             quantile_data = root / "prepared_quantiles"
-            run_cli(root, "prepare_quantiles", "prepare-backtest", "--config", "experiments/smoke.toml",
+            run_cli(root, "prepare_quantiles", "prepare-backtest", "--config", config,
                     "--output", str(quantile_data), "--folds", "1")
             quantile_manifest, = quantile_data.glob("*/backtest_manifest.json")
             results = root / "foundation_quantiles"
-            run_cli(root, "foundation_quantiles", "backtest", "--config", "experiments/smoke.toml",
+            run_cli(root, "foundation_quantiles", "backtest", "--config", config,
                     "--manifest", str(quantile_manifest), "--output-dir", str(results),
                     "--models", "ttm-r3", "patchtst-fm-r2", "flowstate-r1", "--modes", "zero-shot")
             report["foundation_quantiles"] = verify_foundation_quantiles(root)

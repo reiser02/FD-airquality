@@ -93,7 +93,7 @@ def audit(output: Path) -> dict:
         for path in json.loads((comparison / "comparison.json").read_text())["runs"]:
             path = Path(path)
             run = json.loads((path / "run.json").read_text())
-            package = Path(__file__).resolve().parents[1] / "src" / "fd_airquality"
+            package = Path(__file__).resolve().parents[2] / "src" / "fd_airquality"
             assert run["application_sources"] == {
                 source.name: file_digest(source) for source in package.glob("*.py")
             }
@@ -189,7 +189,7 @@ def main():
     args = parser.parse_args()
     root = create_run_dir(Path("reports/training_controls_validation").resolve(),
                           datetime.now(UTC).strftime("%Y%m%d_%H%M%S"))
-    config = "experiments/training-controls-smoke.toml"
+    config = str(Path(__file__).resolve().with_name("training-controls-smoke.toml"))
     report_path = root / "validation.json"
     report = {"status": "running", "purpose": "bounded_forced_plateau_not_predictive_comparison",
               "window_padding": args.window_padding, "short_batch": "replacement_from_epoch_selection",

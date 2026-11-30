@@ -82,7 +82,7 @@ def test_default_matrix_includes_the_tiny_model_and_requires_opt_in_for_patchtst
 
 @pytest.mark.parametrize("filename,modes,seeds,folds", [
     ("fd-airquality.toml", ["local", "centralized", "federated", "federated-gateways"], [42], 4),
-    ("experiments/smoke.toml", ["local", "centralized", "federated"], [42], 2),
+    ("tests/integration/smoke.toml", ["local", "centralized", "federated"], [42], 2),
 ])
 def test_shipped_backtest_configs_keep_modes_seeds_and_fold_counts(filename, modes, seeds, folds):
     config = Path(__file__).resolve().parents[1] / filename
@@ -137,7 +137,7 @@ def test_new_blocks_are_default_without_changing_fold_history(tmp_path, monkeypa
                 arguments([command, option, "expanding" if option == "--arrival-history" else "24"])
     assert arguments(["prepare-backtest"]).train_history == "expanding"
     root = Path(__file__).resolve().parents[1]
-    for filename in ("fd-airquality.toml", "experiments/smoke.toml"):
+    for filename in ("fd-airquality.toml", "tests/integration/smoke.toml"):
         config = tomllib.loads((root / filename).read_text())
         assert not {"arrival-history", "arrival-history-hours"}.intersection(config["run"])
         assert config["prepare-backtest"]["train-history"] == "expanding"

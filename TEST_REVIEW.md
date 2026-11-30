@@ -34,7 +34,7 @@ validación futura como sustituto, aunque esta tenga datos.
 ```bash
 uv run --frozen --no-sync pytest -q --durations=20
 FD_AIRQUALITY_REAL_MODELS=1 uv run --frozen --no-sync pytest -q
-uv run --frozen --no-sync ruff check src tests experiments
+uv run --frozen --no-sync ruff check src tests
 ```
 
 ## Medición

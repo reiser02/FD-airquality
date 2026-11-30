@@ -232,11 +232,11 @@ El flujo de selección siguiente debe solicitarse explícitamente y requiere al 
 dos folds:
 
 ```bash
-uv run --frozen fd-airquality prepare-backtest --config experiments/smoke.toml
-uv run --frozen fd-airquality backtest --config experiments/smoke.toml \
+uv run --frozen fd-airquality prepare-backtest --config tests/integration/smoke.toml
+uv run --frozen fd-airquality backtest --config tests/integration/smoke.toml \
   --manifest <backtest_manifest.json> --stage development
 
-uv run --frozen fd-airquality backtest --config experiments/smoke.toml \
+uv run --frozen fd-airquality backtest --config tests/integration/smoke.toml \
   --manifest <backtest_manifest.json> --stage final \
   --selection <resultado_desarrollo>/selection.json
 ```
@@ -633,7 +633,7 @@ el resultado del runner original, incluida esa aserción incorrecta. Para repeti
 todo con preparaciones nuevas:
 
 ```bash
-uv run --frozen python experiments/validate_neuralforecast.py --foundations
+uv run --frozen python tests/integration/validate_neuralforecast.py --foundations
 ```
 
 Resumen histórico consolidado: `reports/neuralforecast_final_validation.json`.
