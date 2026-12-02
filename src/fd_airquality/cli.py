@@ -38,13 +38,16 @@ from fd_airquality.models import (
 from fd_airquality.panels import prepare_runtime_panel
 from fd_airquality.processes import ProcessRunner
 from fd_airquality.run_logging import RunLogging, report_progress, run_label
+from fd_airquality.secure_aggregation import validate_secure_panel
 from fd_airquality.settings import (
     BASELINE_MODES,
     EPOCH_METRICS,
     FEDERATED_MODES,
+    FEDERATED_STRATEGIES,
     GATEWAY_MODE,
     GRANITE_ADAPTATIONS,
     RUN_MODES,
+    SECAGG_PLUS,
     RunSettings,
     resolve_manifest,
 )
@@ -121,7 +124,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParse
                           help="Métodos para Granite; zero-shot evalúa sin entrenamiento en cada modo.")
     backtest.add_argument("--seeds", nargs="+", type=int)
     backtest.add_argument("--lora-ranks", nargs="+", type=int)
-    backtest.add_argument("--strategies", nargs="+", choices=["fedavg", "fedprox"])
+    backtest.add_argument("--strategies", nargs="+", choices=FEDERATED_STRATEGIES)
     backtest.add_argument("--max-parallel-models", type=int,
                           help="Límite de candidatos por modo no federado; por defecto uno por GPU. CPU: secuencial.")
     backtest.add_argument("--weekly-leaderboard", action=argparse.BooleanOptionalAction, default=False,
@@ -166,6 +169,8 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParse
             options.update(type=int, choices=(0, 1), help="Guardar también el último checkpoint (por defecto no en backtest).")
         elif field.name == "adaptation":
             options["help"] = "Método para ejecuciones individuales; zero-shot evalúa Granite sin entrenar."
+        elif field.name == "strategy":
+            options.update(choices=FEDERATED_STRATEGIES, help="SecAgg+ agrega los pesos de FedAvg de forma enmascarada.")
         elif field.name == "training_loss":
             options.update(choices=("model-specific", "reference"),
                            help="Pérdida específica de cada modelo o pérdida de referencia.")
@@ -210,6 +215,7 @@ def _launch_simulation(settings, dry_run, home, overrides):
     validate_selection_coverage(manifest, settings, mode)
     stations = len(manifest["clients"])
     nodes = stations
+    participants = stations
     if mode == GATEWAY_MODE:
         if settings.gateway_topology:
             path = Path(settings.gateway_topology).resolve()
@@ -218,8 +224,12 @@ def _launch_simulation(settings, dry_run, home, overrides):
         else:
             path = overrides.with_suffix("") / TOPOLOGY_FILENAME
             topology = write_gateway_topology(path, settings.gateway_num_clients, settings.gateway_seed)
-        nodes = len(gateway_partitions(topology, manifest))
+        members = gateway_partitions(topology, manifest)
+        nodes = len(members)
+        participants = sum(bool(group) for group in members)
         settings = replace(settings, gateway_topology=str(path))
+    if settings.strategy == SECAGG_PLUS:
+        validate_secure_panel(participants)
     overrides.write_text("\n".join(
         f"{key} = {_toml_scalar(value)}" for key, value in settings.flower_config().items()
     ) + "\n", encoding="utf-8")

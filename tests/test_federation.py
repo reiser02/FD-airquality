@@ -8,9 +8,11 @@ import pandas as pd
 import pytest
 import torch
 from flwr.app import ArrayRecord, ConfigRecord, Message, MetricRecord, RecordDict
+from flwr.common.secure_aggregation.secaggplus_constants import RECORD_KEY_CONFIGS, Key, Stage
 
 from fd_airquality.data import WindowDataset, load_client_data
 from fd_airquality.models import restore_checkpoint
+from fd_airquality.secure_aggregation import secure_round
 from fd_airquality.server_app import run_server
 from fd_airquality.settings import RunSettings
 from fd_airquality.strategy import AuditedStrategy, aggregate_evaluation, coverage_metrics
@@ -90,6 +92,80 @@ def test_flower_tests_once_with_weights_from_best_validation_round(prepared, tmp
     torch.testing.assert_close(checkpoint["model_state_dict"], expected, rtol=0, atol=0)
     for _, _, state in evaluations[-count:]:
         torch.testing.assert_close(state, expected, rtol=0, atol=0)
+
+
+def test_secagg_matches_fedavg_without_uploading_individual_weights(prepared, tmp_path, flower_grid):
+    path, manifest = prepared
+    settings = RunSettings(manifest=str(path), output_dir=str(tmp_path / "runs"), hidden_size=8,
+                           num_server_rounds=1, arrival_period_hours=0, mlflow_tracking_uri="disabled")
+    count = len(manifest["clients"])
+    baseline = run_server(flower_grid(settings, count), settings)
+    settings = replace(settings, strategy="secagg+")
+    grid = flower_grid(settings, count)
+    app = grid.app
+    stages = []
+
+    def respond(message, context):
+        if RECORD_KEY_CONFIGS not in message.content:
+            assert message.metadata.message_type != "train"
+            return app(message, context)
+        stage = message.content[RECORD_KEY_CONFIGS][Key.STAGE]
+        stages.append(stage)
+        reply = app(message, context)
+        assert not any(reply.content.array_records.values())
+        if stage == Stage.COLLECT_MASKED_VECTORS:
+            assert reply.content[RECORD_KEY_CONFIGS][Key.MASKED_PARAMETERS]
+        return reply
+
+    grid.app = respond
+    output = run_server(grid, settings)
+    assert stages == [stage for stage in Stage.all() for _ in range(count)]
+    def load(path):
+        return torch.load(path / "best_model.pt", weights_only=True)["model_state_dict"]
+
+    torch.testing.assert_close(load(output), load(baseline), rtol=0, atol=2e-5)
+    history = pd.read_csv(output / "round_metrics.csv")
+    train = history.query("split == 'train'").iloc[0]
+    assert train["secagg-uplink-bytes"] > train["uplink-tensor-bytes"] > 0
+    assert train["secagg-downlink-bytes"] > train["downlink-tensor-bytes"] > 0
+    assert train["secagg-round-seconds"] > 0
+    assert history.split.to_list() == ["train", "validation", "test"]
+
+
+@pytest.mark.parametrize("weights", [(2.5, 3.5, 0., 0.), (2.5, 0., 0., 0.)])
+def test_secagg_excludes_idle_weights_and_requires_two_contributors(flower_grid, monkeypatch, weights):
+    grid = flower_grid(RunSettings(strategy="secagg+"), len(weights))
+    initial = ArrayRecord({"weight": torch.tensor([42.])})
+    stages = []
+
+    def local_fit(message, context, training):
+        partition = context.node_config["partition-id"]
+        weight = weights[partition]
+        content = RecordDict({"metrics": MetricRecord({"num-examples": int(bool(weight)), "num-targets": weight})})
+        if weight:
+            content["arrays"] = ArrayRecord({"weight": torch.tensor([float(1 + 4 * partition)])})
+        return Message(content, reply_to=message)
+
+    monkeypatch.setattr("fd_airquality.client_app._local_task", local_fit)
+    app = grid.app
+
+    def respond(message, context):
+        stages.append(message.content[RECORD_KEY_CONFIGS][Key.STAGE])
+        return app(message, context)
+
+    grid.app = respond
+    requests = [Message(RecordDict({"config": ConfigRecord()}), dst_node_id=node, message_type="train")
+                for node in grid.get_node_ids()]
+    if weights[1]:
+        result, _, _ = secure_round(grid, 1, requests, initial, 10, "num-targets", list)
+        expected = (2.5 * 1 + 3.5 * 5) / 6
+        torch.testing.assert_close(result.to_torch_state_dict()["weight"], torch.tensor([expected]),
+                                   rtol=0, atol=5e-5)
+        assert stages.count(Stage.UNMASK) == len(weights)
+    else:
+        with pytest.raises(ValueError, match="al menos dos clientes que entrenen"):
+            secure_round(grid, 1, requests, initial, 10, "num-targets", list)
+        assert Stage.UNMASK not in stages
 
 
 def test_server_tracks_one_run_with_aggregate_fair_metrics(prepared, tmp_path, mlflow_uri, flower_grid, mock_granite):

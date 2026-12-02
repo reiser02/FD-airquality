@@ -1,4 +1,4 @@
-"""Audit and checkpoint an official Flower strategy without reimplementing FedAvg."""
+"""Audit and checkpoint federated training with Flower."""
 
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ from fd_airquality.calibration import calibration_enabled
 from fd_airquality.federated_adapters import aggregate_adapter_updates
 from fd_airquality.models import GRANITE, checkpoint_payload, is_zero_shot
 from fd_airquality.run_logging import report_progress
-from fd_airquality.settings import RunSettings
+from fd_airquality.secure_aggregation import secure_round, validate_secure_panel
+from fd_airquality.settings import SECAGG_PLUS, RunSettings
 from fd_airquality.task import selection_value
 from fd_airquality.tracking import RunTracker
 from fd_airquality.training_control import controls_enabled
@@ -194,14 +195,27 @@ class AuditedStrategy(Strategy):
         self.gateway_members = gateway_members
         count = len(manifest["clients"]) if gateway_members is None else len(gateway_members)
         self.client_count = count
+        self.secure = settings.strategy == SECAGG_PLUS
+        self.weight_key = "num-targets" if manifest.get("schema_version", 4) >= 5 else "num-examples"
+        if self.secure:
+            groups = [[station] for station in range(count)] if gateway_members is None else gateway_members
+            validate_secure_panel(sum(bool(group) for group in groups))
+            geometry = manifest["geometry"]
+            cap = geometry.get("max_train_windows")
+            bounds = []
+            for client in manifest["clients"]:
+                windows = client["num_train_windows"]
+                windows = min(windows, cap) if cap is not None else windows
+                bounds.append(min(windows * geometry["horizon"], client["num_train_targets"])
+                              if self.weight_key == "num-targets" else windows)
+            self.secure_max_weight = max(sum(bounds[station] for station in group) for group in groups)
         kwargs = {
             "fraction_train": 1.0, "fraction_evaluate": 1.0,
             "min_train_nodes": count, "min_evaluate_nodes": count, "min_available_nodes": count,
+            "weighted_by_key": self.weight_key,
             "train_metrics_aggr_fn": aggregate_training,
             "evaluate_metrics_aggr_fn": aggregate_evaluation,
         }
-        if manifest.get("schema_version", 4) >= 5:
-            kwargs["weighted_by_key"] = "num-targets"
         self.delegate = (
             FedProx(**kwargs, proximal_mu=settings.proximal_mu)
             if settings.strategy == "fedprox" else FedAvg(**kwargs)
@@ -251,6 +265,29 @@ class AuditedStrategy(Strategy):
         return bool(not is_zero_shot(self.settings) and self.settings.arrival_period_hours
                      and self.manifest["geometry"].get("split_mode") == "global")
 
+    def _fit_round(self, grid, number, arrays):
+        requests = self.configure_train(number, arrays, ConfigRecord(), grid)
+        if self.secure:
+            candidate, replies, diagnostics = secure_round(
+                grid, number, requests, self.current_arrays, self.secure_max_weight, self.weight_key,
+                lambda replies: self._check_panel(replies, "train", number),
+            )
+            metrics = aggregate_training([reply.content for reply in replies], "num-examples")
+            metrics.update(diagnostics)
+            self._record_train(number, replies, candidate, metrics)
+        else:
+            replies = grid.send_and_receive(requests, timeout=3600)
+            candidate, metrics = self.aggregate_train(number, replies)
+        trained = {reply.content["metrics"]["partition-id"] for reply in replies
+                   if reply.content["metrics"]["num-examples"]}
+        return candidate, metrics, trained
+
+    def fit_secure(self, grid, arrays, rounds) -> None:
+        for number in range(1, rounds + 1):
+            arrays, _, _ = self._fit_round(grid, number, arrays)
+            requests = self.configure_evaluate(number, arrays, ConfigRecord({"split": "validation"}), grid)
+            self.aggregate_evaluate(number, grid.send_and_receive(requests, timeout=3600))
+
     def fit_arrivals(self, grid: Grid, initial_arrays: ArrayRecord) -> None:
         """Gate a candidate before it can seed the next arrival."""
         for number in range(1, self.settings.num_server_rounds + 1):
@@ -263,12 +300,11 @@ class AuditedStrategy(Strategy):
             windows = self._round_support(support)
             decision = {"validation-stations": sum(count > 0 for count in windows.values()),
                         "trained": 0, "accepted": 0}
-            if available:
-                requests = self.configure_train(number, initial_arrays, ConfigRecord(), grid)
-                training = grid.send_and_receive(requests, timeout=3600)
-                candidate, train_metrics = self.aggregate_train(number, training)
-                trained = {reply.content["metrics"]["partition-id"] for reply in training
-                           if reply.content["metrics"]["num-examples"]}
+            if self.secure and len(available) == 1:
+                decision["secagg-deferred"] = 1
+                report_progress("train", f"round={number} SecAgg+ aplaza el ajuste: solo un cliente activo.")
+            elif available:
+                candidate, train_metrics, trained = self._fit_round(grid, number, initial_arrays)
                 if trained != available or not train_metrics["num-examples"]:
                     raise RuntimeError("El entrenamiento no coincide con el soporte previo de la ronda.")
                 self.reserved_rounds.append(number)
@@ -394,7 +430,8 @@ class AuditedStrategy(Strategy):
                 if self.runtime_nodes.get(reply.metadata.src_node_id) != partition:
                     raise ValueError(f"La identidad del nodo no coincide con el gateway {partition}.")
                 self._check_gateway(reply.content, partition, split, server_round)
-            if split == "train" and (metrics["num-examples"] or self.gateway_members is None and not self.progressive):
+            if (split == "train" and not self.secure
+                    and (metrics["num-examples"] or self.gateway_members is None and not self.progressive)):
                 arrays = reply.content["arrays"].to_numpy_ndarrays()
                 if any(not np.isfinite(array).all() for array in arrays):
                     raise ValueError("Un cliente devolvió pesos no finitos.")
@@ -485,7 +522,7 @@ class AuditedStrategy(Strategy):
                         "selected-target-occurrences", "round-validation-windows", "round-scoring-windows"):
                 if metrics[key] != sum(row.get(key, 0) for row in rows):
                     raise ValueError(f"La suma de las estaciones no coincide con el gateway: {key}.")
-            if ("arrays" in content) != bool(metrics["num-examples"]):
+            if not self.secure and ("arrays" in content) != bool(metrics["num-examples"]):
                 raise ValueError("El gateway debe actualizar pesos solo cuando entrenó con datos.")
             _check_training_sampling(metrics, self.settings, self.manifest["geometry"]["horizon"])
             if self.progressive:
@@ -537,6 +574,8 @@ class AuditedStrategy(Strategy):
         ), path)
 
     def aggregate_train(self, server_round: int, replies: Iterable[Message]):
+        if self.secure:
+            raise RuntimeError("SecAgg+ requiere el flujo de entrenamiento enmascarado.")
         replies = self._check_panel(replies, "train", server_round)
         active = [reply for reply in replies if reply.content["metrics"]["num-examples"] > 0]
         if not active:
@@ -549,8 +588,7 @@ class AuditedStrategy(Strategy):
             if self.current_arrays is None:
                 raise RuntimeError("Falta el estado global anterior para agregar adaptadores.")
             states = [reply.content["arrays"].to_torch_state_dict() for reply in active]
-            weight_key = "num-targets" if self.manifest.get("schema_version", 4) >= 5 else "num-examples"
-            counts = [reply.content["metrics"][weight_key] for reply in active]
+            counts = [reply.content["metrics"][self.weight_key] for reply in active]
             previous = self.current_arrays.to_torch_state_dict()
             previous_rounds = {int(key.split(".")[1]) for key in previous if key.startswith("history.")}
             cumulative_round = max(previous_rounds, default=0) + 1 if self.settings.adaptation == "flora" else server_round
@@ -577,11 +615,14 @@ class AuditedStrategy(Strategy):
             metrics = aggregate_training([reply.content for reply in replies], "num-examples")
         if arrays is None or metrics is None:
             raise RuntimeError("Flower no produjo pesos agregados.")
+        self._record_train(server_round, replies, arrays, metrics)
+        return arrays, metrics
+
+    def _record_train(self, server_round, replies, arrays, metrics) -> None:
         self.current_arrays = arrays
         if self.settings.save_last_model != 0:
             self._save(self.output / "last_model.pt", arrays, server_round)
         self._record(server_round, "train", replies, metrics)
-        return arrays, metrics
 
     def aggregate_evaluate(self, server_round: int, replies: Iterable[Message]):
         replies = self._check_panel(replies, "validation")

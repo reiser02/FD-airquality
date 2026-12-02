@@ -36,6 +36,7 @@ from fd_airquality.settings import (
     FEDERATED_MODES,
     MODEL_FORECAST_METRICS,
     RUN_MODES,
+    SECAGG_PLUS,
     ZERO_SHOT,
     RunSettings,
 )
@@ -221,6 +222,8 @@ def epoch_control_monitor(settings: RunSettings) -> str:
 def validate_run_mode(settings: RunSettings, mode: str) -> None:
     if mode not in RUN_MODES:
         raise ValueError(f"Modo de ejecución desconocido: {mode}.")
+    if settings.strategy == SECAGG_PLUS and (mode not in FEDERATED_MODES or is_zero_shot(settings)):
+        raise ValueError("SecAgg+ requiere un entrenamiento federado.")
     if settings.model in STATION_CONTROLS:
         if mode != "local" or settings.adaptation not in {"auto", "none"}:
             raise ValueError(f"{settings.model} se evalúa solo en local, sin adaptación federada.")
@@ -234,7 +237,7 @@ def validate_run_mode(settings: RunSettings, mode: str) -> None:
     if algorithm == "none":
         raise ValueError("Usa adaptation=zero-shot para evaluar Granite sin entrenamiento.")
     if algorithm in {"flora", "lora-fair"} and (mode not in FEDERATED_MODES or settings.strategy != "fedavg"):
-        raise ValueError("FLoRA/LoRA-FAIR especifican su agregación y solo se ejecutan en federación, sin FedProx.")
+        raise ValueError("FLoRA/LoRA-FAIR usan su propia agregación; requieren modo federado con strategy=fedavg.")
     if not is_zero_shot(settings):
         epoch_control_monitor(settings)
 

@@ -33,7 +33,13 @@ from fd_airquality.models import GRANITE, epoch_control_monitor, model_metadata
 from fd_airquality.neural import forecast_quantile_levels
 from fd_airquality.probabilistic import MEDIAN_ANCHORED_REARRANGEMENT
 from fd_airquality.run_logging import flush_run_logs
-from fd_airquality.settings import FEDERATED_MODES, GATEWAY_MODE, ZERO_SHOT, RunSettings
+from fd_airquality.settings import (
+    FEDERATED_MODES,
+    GATEWAY_MODE,
+    SECAGG_PLUS,
+    ZERO_SHOT,
+    RunSettings,
+)
 from fd_airquality.training_control import training_stage_count
 
 MODEL_LABELS = {
@@ -49,6 +55,7 @@ ADAPTATION_LABELS = {
     "full": "completo", "none": "sin adaptación", ZERO_SHOT: "zero-shot", "lora": "LoRA", "ffa-lora": "FFA-LoRA",
     "flora": "FLoRA", "lora-fair": "LoRA-FAIR",
 }
+STRATEGY_LABELS = {"fedavg": "FedAvg", "fedprox": "FedProx", SECAGG_PLUS: "SecAgg+"}
 
 _EVALUATION_METRICS = (
     "macro-mase", "macro-rmsse", "mae", "rmse", "macro-mae", "macro-rmse",
@@ -63,10 +70,11 @@ _TRACKED_METRICS = {
         "uplink-tensor-bytes", "downlink-tensor-bytes", "global-state-tensor-bytes",
         "server-aggregation-seconds", "server-aggregation-cuda", "replacement-window-occurrences",
         "active-gateways", "round-validation-windows", "round-scoring-windows",
+        "secagg-round-seconds", "secagg-uplink-bytes", "secagg-downlink-bytes",
     ),
     "validation": _EVALUATION_METRICS,
     "round-selection": ("validation-stations", "trained", "accepted", "selected-round",
-                        "candidate-score", "incumbent-score"),
+                        "candidate-score", "incumbent-score", "secagg-deferred"),
     "test": _EVALUATION_METRICS,
     "selection": ("round", "validation_score"),
     "runtime": ("wall-seconds",),
@@ -105,7 +113,7 @@ def run_labels(settings: RunSettings, mode: str, pollutant: str, adaptation: str
     parts = [MODEL_LABELS.get(settings.model, settings.model), MODE_LABELS.get(mode, mode),
              ADAPTATION_LABELS.get(adaptation, adaptation)]
     if mode in FEDERATED_MODES and adaptation != ZERO_SHOT:
-        parts.append("FedProx" if settings.strategy == "fedprox" else "FedAvg")
+        parts.append(STRATEGY_LABELS[settings.strategy])
     candidate = " | ".join(parts)
     tags = backtest_tags(settings.output_dir, pollutant)
     started = (started_at or datetime.now(UTC)).astimezone(UTC)

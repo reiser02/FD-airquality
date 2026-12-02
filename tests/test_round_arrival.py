@@ -139,6 +139,7 @@ def test_fixed_normalization_is_masked_and_audited_per_fold(arrival_prepared, tm
 
 @pytest.mark.parametrize(("model", "strategy"), [
     ("mlp", "fedavg"), ("nlinear", "fedprox"), ("nhits", "fedavg"), ("autoencoder", "fedprox"),
+    ("mlp", "secagg+"),
 ])
 def test_actual_flower_strategy_uses_round_validation_without_accessing_fold_validation_early(
     arrival_prepared, tmp_path, flower_grid, model, strategy,

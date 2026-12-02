@@ -41,6 +41,7 @@ from fd_airquality.quality import evaluation_identity
 from fd_airquality.run_logging import RunLogging, report_progress
 from fd_airquality.settings import (
     FEDERATED_MODES,
+    FEDERATED_STRATEGIES,
     GATEWAY_MODE,
     GRANITE_ADAPTATIONS,
     RUN_MODES,
@@ -395,7 +396,7 @@ def build_candidate_matrix(models: list[str], modes: list[str], adaptations: lis
             raise ValueError("La matriz no admite listas vacías ni valores repetidos.")
     if (set(models) - set(MODEL_NAMES) or set(modes) - set(RUN_MODES)
             or set(adaptations) - set(GRANITE_ADAPTATIONS)
-            or set(strategies) - {"fedavg", "fedprox"}):
+             or set(strategies) - set(FEDERATED_STRATEGIES)):
         raise ValueError("Combinación desconocida en la matriz.")
     matrix = []
     controls = []
@@ -412,7 +413,7 @@ def build_candidate_matrix(models: list[str], modes: list[str], adaptations: lis
             algorithms = adaptations if foundation and mode in FEDERATED_MODES else controls if foundation else ["auto"]
             for algorithm in algorithms:
                 if algorithm in {"flora", "lora-fair"} and "fedavg" not in strategies:
-                    raise ValueError("FLoRA/LoRA-FAIR requieren su agregación sin FedProx; incluye fedavg en --strategies.")
+                    raise ValueError("FLoRA/LoRA-FAIR usan su propia agregación; incluye fedavg en --strategies.")
                 choices = ["fedavg"] if mode not in FEDERATED_MODES or algorithm in {"flora", "lora-fair", ZERO_SHOT} else strategies
                 for strategy in choices:
                     matrix.append({"model": model, "mode": mode, "adaptation": algorithm, "strategy": strategy})

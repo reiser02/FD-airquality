@@ -1,5 +1,6 @@
 import sqlite3
 from contextlib import closing
+from copy import deepcopy
 from types import SimpleNamespace
 
 import numpy as np
@@ -111,8 +112,8 @@ class LocalTestGrid:
     def send_and_receive(self, messages, timeout=None):
         replies = []
         for message in messages:
-            self.requests.append((message.metadata.message_type, dict(message.content["config"])))
-            replies.append(self.app(message, self.contexts[message.metadata.dst_node_id]))
+            self.requests.append((message.metadata.message_type, dict(message.content.get("config", {}))))
+            replies.append(self.app(deepcopy(message), self.contexts[message.metadata.dst_node_id]))
         return replies
 
 

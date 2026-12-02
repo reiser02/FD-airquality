@@ -225,9 +225,15 @@ después de construir la respuesta y no modifica los pesos enviados ni las métr
   por época, equivalente porque todos los horizontes tienen el mismo soporte.
 - **FedProx:** estrategia oficial de Flower, con el término local
   `mu / 2 * sum((w - w_global)^2)`; la referencia es una copia de los pesos recibidos.
+- **SecAgg+:** promedio ponderado como en FedAvg, mediante el protocolo de
+  Flower 1.40. Usa cuatro fases: intercambio de claves públicas, reparto de
+  fragmentos cifrados entre vecinos, subida de pesos cuantizados y enmascarados,
+  y desenmascarado de la suma. Los clientes inactivos aportan peso cero. Se
+  requieren al menos dos contribuciones de entrenamiento; el panel completo
+  debe responder en las cuatro fases. La cuantización y el recorte de Flower
+  pueden alterar el promedio respecto a FedAvg.
 
-`AuditedStrategy` delega en estas estrategias para modelos clásicos y añade
-auditoría, métricas y checkpoints. Los foundations usan:
+`AuditedStrategy` añade auditoría, métricas y checkpoints. Los foundations usan:
 
 | Algoritmo | Regla |
 | --- | --- |
@@ -251,8 +257,9 @@ global y la descarga; no se trunca ni aplica SVD. Su historia utiliza **alpha/r
 local**, no alpha dividido por el ancho apilado. Los uplinks envían factores locales;
 el servidor conserva y redistribuye historia para reconstrucción incluso en un
 actor nuevo. Un checkpoint incluye toda esa historia, no solo la última ronda.
-FLoRA/FAIR reemplazan la agregación: no se cruzan con FedProx ni tienen modalidades
-sin federación. LoRA/FFA admiten la penalización proximal explícita como ablación.
+FLoRA/FAIR reemplazan la agregación y solo se ofrecen con la opción `fedavg`
+en modo federado. LoRA/FFA admiten la penalización proximal explícita como
+ablación y el promedio seguro de factores con SecAgg+.
 
 Participan todas las
 estaciones en cada ronda; una respuesta fallida, ausente, duplicada, con recuentos
@@ -358,9 +365,11 @@ modelos, skills ni escaladores. Los hashes permiten detectar cambios en los dato
 preparados y en el código local de preparación.
 
 Sin embargo, todos los procesos de esta simulación comparten máquina y permisos
-del sistema de archivos. El manifest contiene rutas y nombres de estaciones, y
-el servidor ve actualizaciones individuales y métricas locales. No hay privacidad
-diferencial, agregación segura ni protección frente a inferencia desde gradientes.
+del sistema de archivos. El manifest contiene rutas y nombres de estaciones.
+El servidor ve las métricas y los recuentos locales en los tres modos de
+agregación, y recibe los pesos individuales con FedAvg o FedProx. SecAgg+
+enmascara los pesos individuales durante el intercambio del protocolo. La
+simulación no aporta privacidad diferencial.
 El SuperLink local usa comunicación loopback sin TLS; no debe exponerse así a red.
 
 Para despliegue real serían necesarios almacenamiento y configuración por nodo,

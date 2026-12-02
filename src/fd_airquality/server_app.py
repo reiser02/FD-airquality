@@ -72,6 +72,8 @@ def _fit(grid: Grid, settings: RunSettings, manifest: dict, strategy: AuditedStr
     rounds = training_stage_count(settings, settings.federation_mode)
     if strategy.progressive:
         strategy.fit_arrivals(grid, arrays)
+    elif strategy.secure:
+        strategy.fit_secure(grid, arrays, rounds)
     elif rounds:
         strategy.start(
             grid=grid, initial_arrays=arrays,

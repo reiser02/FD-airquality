@@ -353,10 +353,10 @@ def test_logging_and_parallelism_options_respect_toml_and_cli_precedence(tmp_pat
         '[run]\nheartbeat-seconds = 15\nlog-level = "DEBUG"\n'
         '[backtest]\nmax-parallel-models = 2\n'
         'modes = ["centralized", "local", "federated-gateways", "federated"]\n'
-        'lora-ranks = [4, 8]\nstrategies = ["fedprox", "fedavg"]\n'
+        'lora-ranks = [4, 8]\nstrategies = ["fedprox", "fedavg", "secagg+"]\n'
     )
     args = arguments(["backtest", "--max-parallel-models", "1", "--heartbeat-seconds", "30"])
     assert (args.max_parallel_models, args.heartbeat_seconds, args.log_level) == (1, 30.0, "DEBUG")
     assert args.modes == ["centralized", "local", "federated-gateways", "federated"]
     assert args.lora_ranks == [4, 8]
-    assert args.strategies == ["fedprox", "fedavg"]
+    assert args.strategies == ["fedprox", "fedavg", "secagg+"]

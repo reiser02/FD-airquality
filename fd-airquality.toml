@@ -130,7 +130,7 @@ learning-rate = 0.001
 weight-decay = 0.01
 # Ancho de las capas ocultas de MLP, NHITS y el autoencoder estándar.
 hidden-size = 64
-# Agregación federada: FedAvg o FedProx.
+# Estrategia federada: "fedavg", "fedprox" o "secagg+" (FedAvg con pesos enmascarados).
 strategy = "fedavg"
 # Intensidad de la penalización proximal; solo tiene efecto con strategy = "fedprox".
 proximal-mu = 0.01
@@ -326,9 +326,9 @@ adaptations = ["lora", "ffa-lora", "flora", "lora-fair", "zero-shot"]
 seeds = [42]
 # Rangos LoRA a comparar en Granite; si se omite, se usa [run].lora-rank.
 # lora-ranks = [4, 8]
-# Estrategias federadas a comparar (FedAvg/FedProx); FLoRA y LoRA-FAIR requieren FedAvg.
+# Estrategias federadas a comparar; FLoRA y LoRA-FAIR requieren FedAvg.
 # Si se omite, se usa [run].strategy.
-# strategies = ["fedavg", "fedprox"]
+# strategies = ["fedavg", "fedprox", "secagg+"]
 # Límite de candidatos simultáneos en modos no federados; si se omite, uno por GPU utilizable.
 # En CPU se ejecutan secuencialmente; no limita los clientes simultáneos de una federación.
 # max-parallel-models = 2

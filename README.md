@@ -56,8 +56,8 @@ particiones hay y lanza **`uv run --frozen flwr run`**, con el simulador oficial
 Ray y la API de mensajes de Flower 1.40. Con el TOML raíz ejecuta cinco rondas
 con hasta 50 épocas locales por ronda. Ejecuta un cliente simultáneo por GPU
 utilizable, hasta el número de clientes; en CPU, uno cada vez. No emplea la API
-obsoleta `start_simulation`. FedAvg/FedProx clásicos son oficiales; las variantes
-LoRA tienen su propia agregación de factores auditada.
+obsoleta `start_simulation`. FedAvg, FedProx y el protocolo SecAgg+ son de Flower.
+FLoRA y LoRA-FAIR usan su propia agregación de factores.
 
 Con `--device cuda` se comprueba una operación real y su sincronización, no solo
 `torch.cuda.is_available()`. Si CUDA no está disponible o no puede ejecutar los
@@ -157,8 +157,24 @@ Para comparar estrategias, usa **la misma preparación de folds**:
 
 ```bash
 uv run fd-airquality backtest --manifest data/backtests/<preparacion>/backtest_manifest.json \
-  --models mlp --modes federated --strategies fedavg fedprox --proximal-mu 0.01 --num-server-rounds 10
+  --models mlp --modes federated --strategies fedavg fedprox 'secagg+' --proximal-mu 0.01 --num-server-rounds 10
 ```
+
+**FedAvg frente a SecAgg+** permite medir el efecto de enmascarar los pesos
+manteniendo el entrenamiento local y el criterio de ponderación. SecAgg+
+cuantiza antes de agregar, por lo que los resultados pueden diferir ligeramente.
+Compara MASE y RMSSE en `temporal_comparison.csv` y el tiempo total en MLflow
+(`runtime/wall-seconds`). Para SecAgg+, `round_metrics.csv` también muestra el
+tiempo de la ronda de entrenamiento (`secagg-round-seconds`) y los bytes de
+contenido de sus cuatro fases (`secagg-uplink-bytes`, `secagg-downlink-bytes`),
+sin contar el transporte.
+
+Para una corrida individual usa `simulate --strategy 'secagg+'`. Está disponible
+por estación y por gateway, con al menos dos clientes activos por ronda agregada.
+Con llegadas temporales, se aplaza la ronda si solo puede entrenar un cliente.
+Se admiten modelos clásicos entrenables, LoRA y FFA-LoRA; FLoRA y LoRA-FAIR
+requieren acceso a los factores individuales. SecAgg+ enmascara los pesos;
+los recuentos y las métricas por cliente siguen visibles para la auditoría.
 
 ### Federación por gateways geográficos
 
@@ -904,6 +920,7 @@ salte a otra versión mayor al evaluar los mismos resultados.
 - `window` calcula estadísticas solo con el contexto observado de cada origen.
   `fixed` usa únicamente el prefijo inicial autorizado y verifica su identidad.
 - El servidor recibe pesos, errores agregados y recuentos, **no series ni predicciones individuales**.
+  Con SecAgg+ recupera el promedio de los pesos a partir de contribuciones enmascaradas.
 - Es una simulación con aislamiento lógico en un mismo sistema de archivos: **no garantiza privacidad formal**.
 - El protocolo predeterminado impide futuro cruzado entre estaciones mediante
   cortes globales. No garantiza ausencia de contaminación en el preentrenamiento externo.
@@ -924,7 +941,6 @@ los algoritmos federados; sus restricciones de continuidad no definen `masked`.
 - **Flower Datasets no hace falta**: los clientes ya están definidos por estaciones reales;
   repartir aleatoriamente estos datos sería incorrecto.
 - **Opacus** sería útil si se exige privacidad diferencial, pero requiere definir el
-  presupuesto y la unidad protegida. No está instalado ni activado. Tampoco se
-  activa agregación segura; no debe confundirse federación con anonimización.
+  presupuesto y la unidad protegida. No está instalado ni activado.
 - **MLflow** ya está integrado para registrar y comparar los experimentos, sin
   sustituir los CSV/JSON auditables.

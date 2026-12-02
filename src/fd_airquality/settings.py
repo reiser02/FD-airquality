@@ -11,6 +11,8 @@ GATEWAY_MODE = "federated-gateways"
 FEDERATED_MODES = ("federated", GATEWAY_MODE)
 BASELINE_MODES = ("local", "centralized")
 RUN_MODES = (*BASELINE_MODES, *FEDERATED_MODES)
+SECAGG_PLUS = "secagg+"
+FEDERATED_STRATEGIES = ("fedavg", "fedprox", SECAGG_PLUS)
 ZERO_SHOT = "zero-shot"
 GRANITE_ADAPTATIONS = ("lora", "ffa-lora", "flora", "lora-fair", ZERO_SHOT)
 MODEL_FORECAST_METRICS = {
@@ -107,8 +109,8 @@ class RunSettings:
             raise ValueError("learning_rate debe ser positivo; weight_decay y proximal_mu, no negativos.")
         if not isinstance(self.seed, int) or isinstance(self.seed, bool) or not 0 <= self.seed < 2**32:
             raise ValueError("seed debe ser un entero entre 0 y 2**32 - 1.")
-        if self.strategy not in {"fedavg", "fedprox"}:
-            raise ValueError("strategy debe ser fedavg o fedprox.")
+        if self.strategy not in FEDERATED_STRATEGIES:
+            raise ValueError(f"strategy debe ser una de: {', '.join(FEDERATED_STRATEGIES)}.")
         if self.device not in {"cpu", "cuda"}:
             raise ValueError("device debe ser cpu o cuda.")
         from fd_airquality.models import MODEL_NAMES

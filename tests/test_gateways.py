@@ -39,8 +39,9 @@ def test_gateway_map_uses_the_configured_or_saved_cartagena_topology(tmp_path):
     assert configured.read_bytes() == saved.read_bytes()
 
 
+@pytest.mark.parametrize("strategy", ["fedavg", "secagg+"])
 def test_gateway_backtest_keeps_the_topology_and_station_support(
-    temporal_family, in_process_federation, tmp_path, monkeypatch,
+    temporal_family, in_process_federation, tmp_path, monkeypatch, strategy,
 ):
     raw, config = temporal_family
     (raw / "station-c").mkdir()
@@ -58,13 +59,14 @@ def test_gateway_backtest_keeps_the_topology_and_station_support(
         probabilistic=1, calibrate_point_forecasts=1, calibration_min_pairs=2,
     )
     modes = ["local", "centralized", "federated", GATEWAY_MODE]
-    output = run_backtest(settings, ["autoencoder-tiny"], modes)
+    output = run_backtest(settings, ["autoencoder-tiny"], modes, strategies=[strategy])
     topology = json.loads((output / TOPOLOGY_FILENAME).read_text())
     assert "offline" in topology["gateways"]
     topology_hash = file_digest(output / TOPOLOGY_FILENAME)
     comparison = pd.read_csv(output / "temporal_comparison.csv")
     assert comparison.groupby("fold")["mode"].agg(list).tolist() == [modes, modes]
     assert comparison.groupby("fold")["num-targets"].nunique().tolist() == [1, 1]
+    assert comparison.loc[comparison["mode"] == GATEWAY_MODE, "strategy"].eq(strategy).all()
 
     for fold in (1, 2):
         cases = json.loads((output / f"fold_{fold:03d}" / "candidates.json").read_text())

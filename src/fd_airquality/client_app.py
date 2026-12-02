@@ -26,7 +26,8 @@ from fd_airquality.data import WindowDataset, load_client_data
 from fd_airquality.federated_adapters import tensor_bytes
 from fd_airquality.models import is_zero_shot, load_shared_state, shared_state
 from fd_airquality.run_logging import RunLogging, progress_context, report_progress, run_label
-from fd_airquality.settings import GATEWAY_MODE, RunSettings
+from fd_airquality.secure_aggregation import secure_client_train
+from fd_airquality.settings import GATEWAY_MODE, SECAGG_PLUS, RunSettings
 from fd_airquality.task import configure_torch, evaluate_local, make_model, train_local
 from fd_airquality.training_control import controls_enabled
 
@@ -225,11 +226,16 @@ def _fit_client(model, geometry, settings, device, seed, config, artifacts, part
 def build_client_app(run_config: dict | None = None) -> ClientApp:
     app = ClientApp()
 
+    def fit(message: Message, context: Context) -> Message:
+        return _local_task(message, context, training=True)
+
     @app.train()
     def train(message: Message, context: Context) -> Message:
         if run_config is not None:
             context.run_config.update(run_config)
-        return _local_task(message, context, training=True)
+        if context.run_config.get("strategy") == SECAGG_PLUS:
+            return secure_client_train(message, context, fit)
+        return fit(message, context)
 
     @app.evaluate()
     def evaluate(message: Message, context: Context) -> Message:
