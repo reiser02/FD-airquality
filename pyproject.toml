@@ -55,11 +55,11 @@ line-length = 100
 
 [tool.flwr.app]
 publisher = "fd-airquality"
-fab-include = ["src/fd_airquality/**"]
+fab-include = ["flower_app.py", "src/fd_airquality/**"]
 
 [tool.flwr.app.components]
-serverapp = "fd_airquality.server_app:app"
-clientapp = "fd_airquality.client_app:app"
+serverapp = "flower_app:server_app"
+clientapp = "flower_app:client_app"
 
 [tool.flwr.app.config]
 manifest = ""

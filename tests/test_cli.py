@@ -278,6 +278,7 @@ def test_flower_bundle_never_uploads_datasets_reports_or_skills():
 
     files = {
         "pyproject.toml": Path("pyproject.toml"),
+        "flower_app.py": Path("flower_app.py"),
         "data/clients/000/measurements.json": b'{"private": true}',
         "reports/run.json": b'{"private": true}',
         ".agents/private_skill.py": b"raise RuntimeError('not application code')",
@@ -286,6 +287,7 @@ def test_flower_bundle_never_uploads_datasets_reports_or_skills():
     bundle, _ = build_fab_from_files(files)
     with zipfile.ZipFile(BytesIO(bundle)) as archive:
         paths = archive.namelist()
+    assert "flower_app.py" in paths
     assert "src/fd_airquality/client_app.py" in paths
     assert "src/fd_airquality/server_app.py" in paths
     assert not any(path.startswith(("data/", "reports/", ".agents/")) for path in paths)
