@@ -10,8 +10,6 @@ directo en esa colección. No existe dependencia ni import de Darts.
 
 La investigación de partida se conserva, sin modificar, en
 [neuralforecast-validacion-temporal-datos-faltantes.md](neuralforecast-validacion-temporal-datos-faltantes.md).
-[REVISION_EVALUACION_TEMPORAL.md](REVISION_EVALUACION_TEMPORAL.md) es una auditoría
-**histórica anterior a esta migración**; no describe las garantías nuevas.
 
 ## Datos, máscaras y umbrales
 
