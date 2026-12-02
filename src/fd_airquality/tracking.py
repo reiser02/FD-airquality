@@ -416,7 +416,8 @@ class RunTracker:
             "wall-seconds": time.perf_counter() - self.started,
             "coordinator-peak-process-rss-mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
             "status": "FAILED" if exc_type else "FINISHED",
-            "note": "RSS es el máximo de vida del proceso, no memoria exclusiva de una ronda. Bytes comunicados son payload tensorial, no bytes de red.",
+            "note": ("RSS es el máximo de vida del proceso, no memoria exclusiva de una ronda. "
+                     "network_metrics.csv cuenta registros Flower, sin cabeceras de transporte."),
         }
         (self.output / "resource_metrics.json").write_text(json.dumps(resources, indent=2) + "\n", encoding="utf-8")
         if self.client is not None:

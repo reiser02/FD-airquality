@@ -17,6 +17,7 @@ from fd_airquality.models import (
     validate_model_geometry,
     validate_run_mode,
 )
+from fd_airquality.network_metrics import TrafficGrid
 from fd_airquality.panels import prepare_runtime_panel
 from fd_airquality.run_logging import RunLogging, report_progress, run_label
 from fd_airquality.settings import GATEWAY_MODE, RunSettings
@@ -60,7 +61,9 @@ def _run_server(grid, settings, output):
     write_run(output, settings, manifest, mode)
     with RunTracker(settings, output, mode, manifest) as tracker:
         strategy = AuditedStrategy(settings, manifest, output, tracker, gateway_members=members)
-        metrics = _fit(grid, settings, manifest, strategy)
+        measured_grid = TrafficGrid(grid)
+        metrics = _fit(measured_grid, settings, manifest, strategy)
+        measured_grid.write(output)
     print(f"Resultados: {output}", flush=True)
     print(f"Test federado (ronda {strategy.best_round}): {dict(metrics)}", flush=True)
     return output

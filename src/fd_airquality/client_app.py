@@ -4,6 +4,7 @@ import gc
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 
 import torch
 from flwr.app import ArrayRecord, Context, Message, MetricRecord, RecordDict
@@ -111,21 +112,26 @@ def _execute_task(message, settings, partition, training):
             for artifact in artifacts:
                 current = training_view(artifact, geometry, settings, round_number, reserve_validation=True)
                 dataset, scoring = round_scoring_data(artifact, geometry, settings, current)
-                rows.append({"num-examples": 0, "num-targets": 0} if dataset is None else evaluate_local(
-                    model, dataset, settings, device, scoring, geometry["seasonality"],
-                ))
+                if dataset is None:
+                    rows.append({"num-examples": 0, "num-targets": 0})
+                else:
+                    started = perf_counter()
+                    result = evaluate_local(model, dataset, settings, device, scoring, geometry["seasonality"])
+                    rows.append(result | {"evaluation-seconds": perf_counter() - started})
             metrics, content = ({} if gateway else rows[0]), RecordDict()
         else:
             rows = []
             for station, artifact in zip(members, artifacts, strict=True):
                 dataset = (validation_view(artifact, geometry, settings) if split == "validation" else
                            WindowDataset(artifact, "test", geometry["context"], geometry["horizon"]))
+                started = perf_counter()
                 options = (calibration_options(
                     model, artifact, geometry, manifest["clients"][station], settings, device,
                     log_dir, station,
                 ) if split == "test" else {})
-                rows.append(evaluate_local(model, dataset, settings, device, artifact,
-                                           geometry["seasonality"], **options))
+                result = evaluate_local(model, dataset, settings, device, artifact,
+                                        geometry["seasonality"], **options)
+                rows.append(result | {"evaluation-seconds": perf_counter() - started})
             metrics = {} if gateway else rows[0]
             content = RecordDict()
         return _station_reply(message, content, metrics, rows, members, partition, gateway)

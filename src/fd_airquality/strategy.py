@@ -7,6 +7,7 @@ import math
 from collections.abc import Iterable
 from copy import copy
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -346,8 +347,9 @@ class AuditedStrategy(Strategy):
         contents = [content for content in self._station_contents(replies) if content["metrics"]["num-examples"]]
         support = {row["partition-id"]: tuple(row[key] for key in ("num-targets", "mase-count", "rmsse-count"))
                    for row in (content["metrics"] for content in contents)}
+        started = perf_counter()
         metrics = aggregate_evaluation(contents, "num-examples")
-        self._record(number, label, replies, metrics)
+        self._record(number, label, replies, metrics, metric_seconds=perf_counter() - started)
         return metrics, support
 
     def _runtime_messages(self, messages: Iterable[Message]) -> list[Message]:
@@ -539,7 +541,8 @@ class AuditedStrategy(Strategy):
                 stations[station] = RecordDict({"metrics": metrics})
         return [stations[station] for station in sorted(stations)]
 
-    def _record(self, server_round: int, split: str, replies: list, metrics: MetricRecord) -> None:
+    def _record(self, server_round: int, split: str, replies: list, metrics: MetricRecord,
+                *, metric_seconds: float | None = None) -> None:
         if self.gateway_members is not None and replies:
             activity_key = "num-examples" if split == "train" else "num-stations"
             metrics.update({"num-clients": self.client_count, "num-stations": len(self.manifest["clients"]),
@@ -550,10 +553,16 @@ class AuditedStrategy(Strategy):
                 self.gateway_history.append({"round": server_round, "split": split,
                                              "gateway-id": row.pop("partition-id"), **row})
             pd.DataFrame(self.gateway_history).to_csv(self.output / "gateway_metrics.csv", index=False)
-        self.history.append({"round": server_round, "split": split, **dict(metrics)})
+        contents = self._station_contents(replies)
+        summary = {"round": server_round, "split": split, **dict(metrics)}
+        if metric_seconds is not None:
+            summary["server-metric-aggregation-seconds"] = metric_seconds
+            summary["evaluation-seconds"] = sum(content["metrics"].get("evaluation-seconds", 0.)
+                                                for content in contents)
+        self.history.append(summary)
         if self.tracker is not None:
             self.tracker.log_metrics(split, dict(metrics), server_round)
-        for content in self._station_contents(replies):
+        for content in contents:
             local_metrics = dict(content["metrics"])
             partition = local_metrics["partition-id"]
             row = {
@@ -611,8 +620,11 @@ class AuditedStrategy(Strategy):
                     "metrics": MetricRecord({key: value for key, value in metrics.items() if key in keys}),
                 })
                 projected.append(message)
+            started = perf_counter()
             arrays, _ = self.delegate.aggregate_train(server_round, projected)
+            aggregation_seconds = perf_counter() - started
             metrics = aggregate_training([reply.content for reply in replies], "num-examples")
+            metrics["server-aggregation-seconds"] = aggregation_seconds
         if arrays is None or metrics is None:
             raise RuntimeError("Flower no produjo pesos agregados.")
         self._record_train(server_round, replies, arrays, metrics)
@@ -630,11 +642,12 @@ class AuditedStrategy(Strategy):
         # station. Our audited reducer pools them without Flower's equal-key
         # restriction; parameter aggregation still uses official FedAvg/FedProx.
         contents = self._station_contents(replies)
+        started = perf_counter()
         metrics = aggregate_evaluation(contents, "num-examples")
         if metrics is None or self.current_arrays is None:
             raise RuntimeError("No hay evaluación o pesos globales.")
         metrics.update(coverage_metrics(contents, self.manifest))
-        self._record(server_round, "validation", replies, metrics)
+        self._record(server_round, "validation", replies, metrics, metric_seconds=perf_counter() - started)
         score = selection_value(dict(metrics), self.settings)
         if self.progressive:
             self.best_score = score  # Final fold validation reports the incumbent without selecting again.
@@ -656,11 +669,12 @@ class AuditedStrategy(Strategy):
         )
         replies = self._check_panel(grid.send_and_receive(messages, timeout=3600), "test")
         contents = self._station_contents(replies)
+        started = perf_counter()
         metrics = aggregate_evaluation(contents, "num-examples")
         if metrics is None:
             raise RuntimeError("No se recibió el test federado.")
         metrics.update(coverage_metrics(contents, self.manifest))
-        self._record(self.best_round, "test", replies, metrics)
+        self._record(self.best_round, "test", replies, metrics, metric_seconds=perf_counter() - started)
         if self.tracker is not None:
             self.tracker.log_metrics("selection", {"round": self.best_round, "validation_score": self.best_score}, self.best_round)
         (self.output / "test_metrics.json").write_text(json.dumps({

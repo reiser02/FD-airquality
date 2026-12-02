@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 import pandas as pd
 import torch
@@ -67,7 +68,10 @@ class Recorder:
         metrics = dict(aggregate(contents, "num-examples"))
         if split != "train":
             metrics.update(coverage_metrics(contents, self.manifest))
-        self.rounds.append({"round": stage, "split": split, **metrics})
+        row = {"round": stage, "split": split, **metrics}
+        if split != "train" and all("evaluation-seconds" in record for record in records):
+            row["evaluation-seconds"] = sum(record["evaluation-seconds"] for record in records)
+        self.rounds.append(row)
         self.tracker.log_metrics(split, metrics, stage)
         for partition, record in enumerate(records):
             station_step = station_steps[partition] if station_steps is not None else stage
@@ -172,14 +176,16 @@ def _fit(settings, mode, manifest, artifacts, datasets, output, tracker, *, trai
                 _model_on_device(model, device, offload=offload),
             ):
                 report_progress(split, f"station={partition + 1}/{count}")
+                started = perf_counter()
                 options = (calibration_options(
                     model, artifacts[partition], geometry, manifest["clients"][partition], settings,
                     device, output / "clients", partition,
                 ) if split == "test" else {})
-                records.append(evaluate_local(
+                result = evaluate_local(
                     model, data[split], settings, device,
                     artifacts[partition], geometry["seasonality"], **options,
-                ))
+                )
+                records.append(result | {"evaluation-seconds": perf_counter() - started})
         return records
 
     def validate_checkpoint(step, label):
