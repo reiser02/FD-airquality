@@ -134,10 +134,12 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParse
     comparison.add_argument("--output", type=Path)
     comparison.add_argument("--allow-training-differences", action="store_true",
                             help="Permitir distinto entrenamiento solo con firma de evaluación idéntica.")
-    plots = commands.add_parser("plot", help="Graficar resultados de test federados y centralizados sin entrenar.")
-    plots.add_argument("source", type=Path, help="Directorio del fold o de la comparación, o comparison.csv.")
-    plots.add_argument("--output", type=Path, help="Directorio nuevo; por defecto <comparación>/plots.")
-    plots.add_argument("--weekly", action="store_true", help="Graficar la clasificación por semana de origen.")
+    plots = commands.add_parser("plot", help="Graficar comparaciones de test sin entrenar.")
+    plots.add_argument("source", type=Path, help="Fold/comparison.csv, o directorio del backtest con --modes.")
+    plots.add_argument("--output", type=Path, help="Directorio nuevo para las gráficas.")
+    plot_kind = plots.add_mutually_exclusive_group()
+    plot_kind.add_argument("--weekly", action="store_true", help="Graficar la clasificación por semana de origen.")
+    plot_kind.add_argument("--modes", action="store_true", help="Comparar modos y modelos en todo un backtest.")
     gateway_map = commands.add_parser("plot-gateways", help="Dibujar las estaciones y gateways sobre OpenStreetMap.")
     gateway_map.add_argument("--topology", type=Path, help="gateway_topology.json de una ejecución anterior.")
     gateway_map.add_argument("--output", type=Path, default=Path("reports/mapa-gateways.png"))
@@ -356,7 +358,14 @@ def main(argv: list[str] | None = None) -> None:
             compare_runs(args.runs, args.output or Path("reports/comparisons") / f"comparison_{datetime.now(UTC):%Y%m%d_%H%M%S_%f}",
                          allow_training_differences=args.allow_training_differences)
         elif args.command == "plot":
-            if args.weekly:
+            if args.modes and args.weekly:
+                raise ValueError("Las opciones --modes y --weekly son excluyentes.")
+            if args.modes:
+                from fd_airquality.mode_plots import plot_modes
+
+                path = plot_modes(args.source, args.output)
+                print(f"Comparación de modos y modelos: {path / 'index.html'}")
+            elif args.weekly:
                 from fd_airquality.leaderboard import plot_weekly
 
                 path, _ = plot_weekly(args.source, args.output)

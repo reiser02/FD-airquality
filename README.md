@@ -593,6 +593,23 @@ favorece a federado si es positiva; queda indefinida si el denominador es cero.
 `plots.json` conserva la procedencia y los avisos de `compare`. Los cruces entre
 modelos son descriptivos: no aíslan el efecto de federar.
 
+Para comparar los modos en un **backtest completo**, usa:
+
+```bash
+uv run fd-airquality plot reports/backtests/<backtest> --modes
+```
+
+La galería `<backtest>/plots_modes/index.html` empieza por el mismo modelo y
+adaptación en local, centralizado, federado por estación y federado por gateways.
+Incluye diferencias frente al centralizado (también por fold), gateways frente
+a estaciones, Granite frente a zero-shot y una clasificación entre modelos
+dentro de cada modo. Las vistas requieren los candidatos correspondientes en la
+matriz. Las variantes de semilla, rango y estrategia se mantienen separadas.
+El informe usa los resultados auditados de una sola ejecución, con igual peso
+para cada fold evaluado; un porcentaje negativo indica menor error que la
+referencia. Incluye PNG, PDF, tablas CSV y procedencia en `plots.json`. Si la
+galería ya existe, usa `--output` con otro directorio.
+
 Para las gráficas al estilo Impermanent, usa `plot --weekly`:
 
 ```bash
