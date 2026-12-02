@@ -358,13 +358,13 @@ centralizado tienen todo su entrenamiento autorizado disponible desde el inicio:
 un ajuste por modelo y fold, con hasta `local-epochs` épocas. El test usa un
 checkpoint entrenado; zero-shot es un candidato aparte.
 
-## MASE y RMSSE
+## MASE, RMSSE, MAE y RMSE
 
 ```toml
 [prepare-backtest]
 seasonality = 24
 error-scale-hours = 672
-error-scale-reference = "training"  # o pre-evaluation
+error-scale-reference = "pre-evaluation"  # o training
 error-scale-policy = "unfloored"    # o epsilon
 error-scale-epsilon = 0.01
 min-scale-pairs = 24
@@ -392,10 +392,12 @@ no se convierte en un denominador artificial. Se comunican los conteos definidos
 El panel de selección se fija usando la disponibilidad de la métrica interna,
 no los errores externos.
 
-En CV se suman errores escalados y conteos antes de dividir; para RMSSE se extrae
-la raíz después de agrupar, no se promedian raíces de folds. `cv_summary.csv`
-incluye resultados por semilla y promedios macro por estación. El cálculo por
-estación es interno: no se publica un resumen individual ni MAE/RMSE físicos.
+MAE y RMSE se calculan sobre los mismos targets observados, en µg/m³, sin
+dividir por una referencia. En `cv_summary.csv` se suman errores y conteos
+antes de dividir; para RMSE y RMSSE se extrae la raíz después de agrupar.
+Las variantes macro calculan primero el error por estación y dan el mismo
+peso a todas las estaciones elegibles. `cv_fold_mean.csv` presenta en cambio
+la media de las métricas de los folds.
 
 ## Cuantiles y CRPS
 
@@ -458,9 +460,9 @@ de clientes. No hay puntuación en objetivos sin verdad original y se rechaza un
 predicción no finita incluso cuando su etiqueta está ausente.
 
 El **CRPS escalado macro** (`macro-scaled-crps`) divide primero el CRPS de cada
-estación por su referencia estacional de **entrenamiento**: el denominador MASE
-de validación, que termina en el corte de entrenamiento. Es el mismo
-denominador MASE de test si `error-scale-reference = "training"`. Se respetan
+estación por el denominador MASE del split evaluado. Con `pre-evaluation` la
+referencia de test termina justo antes de su primer target; con `training`
+termina en el corte de entrenamiento. Se respetan
 los mínimos de pares y la política de escala del manifest; no se añade ningún
 suelo extra. Una estación sin escala válida queda fuera de esta métrica para
 todos; una estación elegible sin CRPS impide publicar la media del panel.

@@ -245,7 +245,7 @@ def test_light_models_backtest_publishes_calibrated_metrics_and_one_summary(
 ):
     raw, config = temporal_family
     config = replace(config, context=90, horizon=12, seasonality=24, stride=6, train_stride=6,
-                     error_scale_reference="training")
+                     error_scale_reference="pre-evaluation")
     manifest = prepare_backtest(raw, tmp_path / "prepared", "PM25", config, folds=1,
                                 validation_hours=72, test_hours=72, min_stations=2)
     settings = RunSettings(manifest=str(manifest), output_dir=str(tmp_path / "results"),
@@ -256,12 +256,28 @@ def test_light_models_backtest_publishes_calibrated_metrics_and_one_summary(
     progress = json.loads((output / "backtest.json").read_text())
     scores = pd.read_csv(output / "temporal_comparison.csv")
     assert len(scores) == 11
+    point_metrics = ["mae", "rmse", "macro-mae", "macro-rmse"]
+    assert scores[point_metrics].notna().all().all()
+    assert pd.read_csv(output / "cv_fold_mean.csv")[point_metrics].notna().all().all()
+    fold = json.loads((output / "fold_001_manifest.json").read_text())
+    assert all(c["test_scale_end"] == fold["geometry"]["test_start"] for c in fold["clients"])
+    comparison = Path(progress["results"][0]["comparison"])
+    run_path = Path(json.loads((comparison / "comparison.json").read_text())["runs"][0])
+    stations = pd.read_csv(run_path / "station_metrics.csv").query('split == "test"').set_index("partition-id")
+    for c in fold["clients"]:
+        with np.load(c["dataset"]) as artifact:
+            row = stations.loc[c["partition_id"]]
+            assert row["scaled-crps"] == pytest.approx(row["crps"] / artifact["test_mase_scale"])
+            assert row["mae"] == pytest.approx(row["mase"] * artifact["test_mase_scale"])
+            assert row["rmse"] == pytest.approx(row["rmsse"] * np.sqrt(artifact["test_rmsse_scale"]))
     assert scores["macro-scaled-crps"].notna().all()
     assert scores["macro-scaled-crps-stations"].eq(2).all()
     assert scores["interval-80-coverage"].between(0, 1).all()
     assert sorted(scores["quantile_levels"].map(json.loads).map(len).unique()) == [9]
     artifacts = Path(progress["weekly_leaderboard"])
     assert (artifacts / "macro-scaled-crps_heatmap.png").is_file()
+    assert (artifacts / "macro-mae_heatmap.png").is_file()
+    assert (artifacts / "macro-rmse_heatmap.png").is_file()
     assert (artifacts / "standings.csv").is_file()
     client = MlflowClient(tracking_uri=mlflow_uri)
     run_id = progress["weekly_leaderboard_mlflow_run_id"]

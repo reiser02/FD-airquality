@@ -207,11 +207,15 @@ def test_pooled_rmsse_weights_observed_targets_and_takes_root_after_pooling():
             "num-examples": count, "num-targets": count,
             "mase-sum": 0.0, "mase-count": 0, "rmsse-sum": score * count, "rmsse-count": count,
             "rmsse-scaled-error-sum": count * score**2, "rmsse-target-count": count,
+            "mae-error-sum": count * score, "rmse-error-sum": count * score**2,
         })}))
     metrics = aggregate_evaluation(contents, "num-examples")
     assert metrics["mean-rmsse"] == 2.5
     assert metrics["pooled-rmsse"] == pytest.approx(np.sqrt(7))
     assert metrics["macro-rmsse"] == 2.0
+    assert metrics["mae"] == 2.5
+    assert metrics["rmse"] == pytest.approx(np.sqrt(7))
+    assert metrics["macro-mae"] == metrics["macro-rmse"] == 2.0
     assert "mean-mase" not in metrics
     assert metrics["mase-count"] == 0
 

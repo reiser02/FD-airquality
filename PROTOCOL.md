@@ -272,9 +272,9 @@ Se puede elegir explícitamente `macro-rmsse`. Al terminar se envía el modelo
 vigente a todos los clientes para evaluar el test una sola vez.
 El test no decide rondas ni hiperparámetros automáticamente.
 
-No se calculan MAE/RMSE no escalados ni la persistencia evaluada con ellos en las
-nuevas ejecuciones. Se escalan los residuos de targets observados por estación.
-El servidor combina sumas escaladas y recuentos para las métricas agrupadas;
+Sobre los mismos targets observados se publican MASE/RMSSE y MAE/RMSE en
+µg/m³. El servidor combina sumas de errores y recuentos para las métricas
+agrupadas; `macro-mae` y `macro-rmse` dan el mismo peso a cada estación.
 `macro-mase` y `macro-rmsse` dan el mismo peso a cada estación con escala definida.
 
 MASE/RMSSE usan una **referencia previa de 28 días naturales** (`error_scale_hours=672`,

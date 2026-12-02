@@ -51,7 +51,8 @@ ADAPTATION_LABELS = {
 }
 
 _EVALUATION_METRICS = (
-    "macro-mase", "macro-rmsse", "crps", "macro-scaled-crps", "wis", "target-coverage",
+    "macro-mase", "macro-rmsse", "mae", "rmse", "macro-mae", "macro-rmse",
+    "crps", "macro-scaled-crps", "wis", "target-coverage",
     "scaled-crps-count", "macro-scaled-crps-stations", "scaled-crps-eligible-stations",
     "interval-80-coverage", "interval-90-coverage",
     "robust-num-clients", "robust-macro-mase", "robust-macro-rmsse", "active-gateways",
@@ -270,7 +271,7 @@ def write_run(output: Path, settings: RunSettings, manifest: dict, mode: str) ->
                               "block_schedule": "initial_prefix_then_calendar_increments" if progressive else None,
                                "validation": validation_schedule,
                                  "weight_continuity": "last_accepted_checkpoint" if federated else None},
-        "metric_protocol": {"implementation": "masked_seasonal_errors_v2",
+        "metric_protocol": {"implementation": "masked_seasonal_and_absolute_errors_v3",
                              "reference": manifest["geometry"].get("error_scale_reference", "pre-evaluation"),
                              "policy": manifest["geometry"].get("error_scale_policy", "unfloored")},
         "training_budget": {

@@ -168,7 +168,10 @@ def test_evaluation_scores_canonical_labels_and_counts_all_negative_forecasts():
     assert stats["num-targets"] == 5
     assert stats["mase"] == pytest.approx(np.abs(errors).mean() / 2.)
     assert stats["rmsse"] == pytest.approx(np.sqrt(np.square(errors).mean() / 5.))
-    assert not {"mae", "rmse", "mse", "absolute-error-sum", "squared-error-sum"} & stats.keys()
+    assert stats["mae"] == pytest.approx(np.abs(errors).mean())
+    assert stats["rmse"] == pytest.approx(np.sqrt(np.square(errors).mean()))
+    assert stats["block-20250101-mae-error-sum"] == pytest.approx(np.abs(errors).sum())
+    assert stats["block-20250101-rmse-target-count"] == 5
     assert not any(key.startswith(("baseline-", "seasonal-baseline-")) or key.endswith(("-mae", "-rmse")) for key in stats)
     assert stats["lead-03-mase-target-count"] == 1
 

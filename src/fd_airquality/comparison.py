@@ -18,7 +18,8 @@ from fd_airquality.settings import FEDERATED_MODES, GATEWAY_MODE, ZERO_SHOT
 from fd_airquality.temporal_results import OPERATIONAL_SETTINGS, candidate_identity
 
 _MACRO_ERRORS = ("macro-mase", "macro-rmsse")
-_COMPARISON_METRICS = (*_MACRO_ERRORS, "crps", "macro-scaled-crps")
+_UNSCALED_ERRORS = ("mae", "rmse", "macro-mae", "macro-rmse")
+_COMPARISON_METRICS = (*_MACRO_ERRORS, *_UNSCALED_ERRORS, "crps", "macro-scaled-crps")
 _REPORT_METRICS = (
     *_MACRO_ERRORS, "pooled-mase", "pooled-rmsse", "mean-mase", "mean-rmsse",
     "num-clients", "num-stations", "active-gateways", "num-examples", "num-targets", "num-target-slots", "target-coverage",
@@ -65,7 +66,8 @@ def _metric_difference(metric: str, value_a: float, value_b: float) -> dict:
 
 def _write_pairwise(rows: list[dict], output: Path) -> None:
     pairs = []
-    metrics = (*_MACRO_ERRORS, *(key for key in _COMPARISON_METRICS[2:] if any(key in row for row in rows)))
+    metrics = (*_MACRO_ERRORS, *(key for key in _COMPARISON_METRICS
+                                if key not in _MACRO_ERRORS and any(key in row for row in rows)))
     for a, b in permutations(range(len(rows)), 2):
         identity = {"run_a": rows[a]["run"], "run_b": rows[b]["run"]}
         for metric in metrics:
@@ -145,6 +147,9 @@ def compare_runs(paths: list[Path], output: Path, *, allow_training_differences:
                                          for client in run["manifest"]["clients"]):
             raise ValueError(f"Número de targets incompatible: {path}")
         scores = {key: metrics[key] for key in _REPORT_METRICS if key in metrics}
+        # Older raw scores lack the sufficient statistics of the observed-label protocol.
+        if {"mae-error-sum", "rmse-error-sum"} <= metrics.keys():
+            scores.update({key: metrics[key] for key in _UNSCALED_ERRORS if key in metrics})
         if 0 < metrics.get("robust-num-clients", 0) < expected:
             scores.update({f"robust-{key}": metrics[f"robust-{key}"] for key in _MACRO_ERRORS
                            if f"robust-{key}" in metrics})
@@ -223,7 +228,9 @@ def compare_runs(paths: list[Path], output: Path, *, allow_training_differences:
         "pairwise_convention": "Todos los pares ordenados A/B. Delta = A - B; negativo favorece A. "
                                "Mejora (%) = 100 * (1 - A/B); positiva favorece A; indefinida si B=0 o falta una métrica.",
     }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    print(table.reindex(columns=["model", "adaptation", "mode", "strategy", *_MACRO_ERRORS]).to_string(index=False))
+    columns = ["model", "adaptation", "mode", "strategy", *_MACRO_ERRORS]
+    columns.extend(key for key in ("macro-mae", "macro-rmse") if key in table)
+    print(table.reindex(columns=columns).to_string(index=False))
     for warning in warnings:
         print(f"AVISO: {warning}")
     print(f"Comparación: {output}")
@@ -240,7 +247,7 @@ def _write_seed_summary(rows: list[dict], output: Path) -> None:
         row = identity | {"candidate_configuration": signature, "num_seeds": len(by_seed), "num_runs": len(group)}
         for metric in metrics:
             values = by_seed[metric]
-            complete = values.notna().all() if metric in {"crps", "macro-scaled-crps"} else True
+            complete = metric in _MACRO_ERRORS or values.notna().all()
             row.update({f"{metric}-mean": values.mean() if complete else np.nan,
                         f"{metric}-std": values.std(ddof=1) if complete else np.nan})
         summaries.append(row)

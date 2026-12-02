@@ -51,8 +51,9 @@ def test_mlflow_tracks_metrics_artifacts_and_status_without_measurements(prepare
     assert "station_metrics.csv" not in names
     assert not any(name.endswith((".npz", ".npy")) or "series" in name for name in names)
     if not failure:
-        assert {"test/macro-mase", "test/macro-rmsse", "selection/round", "runtime/wall-seconds"} <= run.data.metrics.keys()
-        assert not any(key.startswith("station_") or key.endswith(("mae", "rmse", "-sum")) for key in run.data.metrics)
+        assert {"test/macro-mase", "test/macro-rmsse", "test/mae", "test/rmse", "test/macro-mae",
+                "test/macro-rmse", "selection/round", "runtime/wall-seconds"} <= run.data.metrics.keys()
+        assert not any(key.startswith("station_") or key.endswith("-sum") for key in run.data.metrics)
         assert "train/train-mse-normalized" not in run.data.metrics
         assert (metadata_path.parent / "station_metrics.csv").is_file()
         assert "checkpoints" in names

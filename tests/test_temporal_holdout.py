@@ -20,14 +20,20 @@ def test_external_cv_pools_counts_not_fold_means_and_roots_after_pooling(tmp_pat
             "num-targets": count,
             "mase-scaled-error-sum": count * error / 2, "mase-target-count": count,
             "rmsse-scaled-error-sum": count * error**2 / 4, "rmsse-target-count": count,
+            "mae-error-sum": count * error, "rmse-error-sum": count * error**2,
+            "macro-mae": error, "macro-rmse": error,
             "crps-sum": count * error / 3, "crps-count": count,
         })
     summary = summarize_cv(records, records, tmp_path).iloc[0]
     assert summary.mase == summary["macro-mase"] == 4.5
     assert summary.rmsse == pytest.approx(np.sqrt(90 / 4))
+    assert summary.mae == summary["macro-mae"] == 9.
+    assert summary.rmse == pytest.approx(np.sqrt(90))
+    assert summary["macro-rmse"] == summary.rmse
     assert summary.crps == 3.
     means = pd.read_csv(tmp_path / "cv_fold_mean.csv").iloc[0]
     assert means.mase == means.rmsse == 2.5
+    assert means.mae == means.rmse == means["macro-mae"] == means["macro-rmse"] == 5.
     assert means["mase-defined-folds"] == 2
     assert not (tmp_path / "cv_station_summary.csv").exists()
 

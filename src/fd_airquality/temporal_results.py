@@ -16,6 +16,7 @@ OPERATIONAL_SETTINGS = {
     "mlflow_experiment", "mlflow_log_models", "save_last_model", "heartbeat_seconds", "log_level",
     "gateway_topology", "gateway_num_clients", "gateway_seed",
 }
+_MACRO_METRICS = ("macro-mase", "macro-rmsse", "macro-mae", "macro-rmse", "macro-crps", "macro-scaled-crps")
 
 
 def candidate_identity(run: dict) -> str:
@@ -56,6 +57,11 @@ def _pooled(frame: pd.DataFrame) -> dict:
     }
     if "num-target-slots" in frame:
         result["target-coverage"] = count / frame["num-target-slots"].sum()
+    for name in ("mae", "rmse"):
+        numerator = f"{name}-error-sum"
+        if numerator in frame and frame[numerator].notna().all():
+            mean_error = frame[numerator].sum() / count
+            result[name] = float(np.sqrt(mean_error) if name == "rmse" else mean_error)
     for name in ("mase", "rmsse", "crps", "scaled-crps"):
         count_key = f"{name}-count" if name.endswith("crps") else f"{name}-target-count"
         numerator = f"{name}-sum" if name.endswith("crps") else f"{name}-scaled-error-sum"
@@ -81,12 +87,13 @@ def summarize_cv(rows: list[dict], stations: list[dict], output: Path) -> pd.Dat
         fold_scores = []
         for _, fold_group in group.groupby("fold", sort=False):
             fold_score = _pooled(fold_group)
-            fold_score.update({key: fold_group.iloc[0][key] for key in (
-                "macro-mase", "macro-rmsse", "macro-crps", "macro-scaled-crps",
-            ) if key in fold_group})
+            fold_score.update({key: fold_group.iloc[0][key] for key in _MACRO_METRICS
+                               if key in fold_group
+                               and (key not in {"macro-mae", "macro-rmse"}
+                                    or key.removeprefix("macro-") in fold_score)})
             fold_scores.append(fold_score)
         fold_frame = pd.DataFrame(fold_scores)
-        for metric in ("mase", "rmsse", "crps", "macro-mase", "macro-rmsse", "macro-crps", "macro-scaled-crps"):
+        for metric in ("mase", "rmsse", "mae", "rmse", "crps", *_MACRO_METRICS):
             if metric in fold_frame:
                 values = fold_frame[metric]
                 defined = np.isfinite(values)
@@ -98,8 +105,10 @@ def summarize_cv(rows: list[dict], stations: list[dict], output: Path) -> pd.Dat
         score = _pooled(group)
         panel = local.loc[(local.temporal_configuration == configuration) & (local.seed == seed)]
         per_station = [_pooled(group) for _, group in panel.groupby("station", sort=False)]
-        for name in ("mase", "rmsse", "crps"):
+        for name in ("mase", "rmsse", "mae", "rmse", "crps"):
             valid = [record[name] for record in per_station if name in record]
+            if name in {"mae", "rmse"} and len(valid) != len(per_station):
+                continue
             score[f"macro-{name}-stations"] = len(valid)
             if valid:
                 score[f"macro-{name}"] = float(np.mean(valid))

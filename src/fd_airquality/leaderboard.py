@@ -15,6 +15,8 @@ from fd_airquality.settings import FEDERATED_MODES, ZERO_SHOT
 WEEKLY_METRICS = {
     "macro-mase": ("MASE macro", "mase-scaled-error-sum", "mase-target-count", "mase-count"),
     "macro-rmsse": ("RMSSE macro", "rmsse-scaled-error-sum", "rmsse-target-count", "rmsse-count"),
+    "macro-mae": ("MAE macro (µg/m³)", "mae-error-sum", "mae-target-count", None),
+    "macro-rmse": ("RMSE macro (µg/m³)", "rmse-error-sum", "rmse-target-count", None),
     "crps": ("CRPS (µg/m³)", "crps-error-sum", "crps-target-count", None),
     "macro-scaled-crps": ("CRPS escalado macro", "scaled-crps-error-sum", "scaled-crps-target-count",
                           "scaled-crps-eligible"),
@@ -45,6 +47,8 @@ def station_weekly_scores(stations: pd.DataFrame) -> list[dict]:
     for week, days in weeks.items():
         observed = _daily_sum(stations, days, "observed-target-count")
         for name, (_, error_key, count_key, eligible_column) in WEEKLY_METRICS.items():
+            if name in {"macro-mae", "macro-rmse"} and not any(f"block-{day}-{count_key}" in stations for day in days):
+                continue
             eligible = observed > 0
             if eligible_column:
                 if eligible_column not in stations:
@@ -60,7 +64,7 @@ def station_weekly_scores(stations: pd.DataFrame) -> list[dict]:
             value = np.nan
             if np.array_equal(counts, expected):
                 per_station = sums / counts
-                if name == "macro-rmsse":
+                if name in {"macro-rmsse", "macro-rmse"}:
                     per_station = np.sqrt(per_station)
                 value = float(sums.sum() / counts.sum() if name == "crps" else per_station.mean())
             support = np.column_stack((stations["partition-id"].to_numpy()[eligible], expected))

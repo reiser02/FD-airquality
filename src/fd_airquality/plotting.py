@@ -19,6 +19,10 @@ METRICS = {
     "macro-mase": "MASE macro",
     "macro-rmsse": "RMSSE macro",
 }
+UNSCALED_METRICS = {
+    "macro-mae": "MAE macro (µg/m³)",
+    "macro-rmse": "RMSE macro (µg/m³)",
+}
 IDENTITY_COLUMNS = ("run", "model", "mode", "adaptation", "strategy", "seed")
 CONTEXT_COLUMNS = (
     "lora_rank", "revision", "flowstate_scale_factor", "missing_policy", "selection_metric",
@@ -59,21 +63,21 @@ def load_comparison(source: Path) -> tuple[Path, pd.DataFrame, dict]:
     rows = pd.read_csv(source / "comparison.csv")
     if missing := set(IDENTITY_COLUMNS) - set(rows):
         raise ValueError(f"Faltan columnas en comparison.csv: {sorted(missing)}")
-    # Older reports can contain non-scaled metrics. Never include them in new exports.
-    columns = [key for key in (*IDENTITY_COLUMNS, *CONTEXT_COLUMNS, *METRICS) if key in rows]
+    metrics = [*METRICS, *(key for key in UNSCALED_METRICS if key in rows)]
+    columns = [key for key in (*IDENTITY_COLUMNS, *CONTEXT_COLUMNS, *metrics) if key in rows]
     rows = rows.loc[rows["mode"].isin([*FEDERATED_MODES, "centralized"]), columns].copy()
     modes = set(rows["mode"])
     if "centralized" not in modes or not modes.intersection(FEDERATED_MODES):
         raise ValueError("Se necesitan resultados federados y centralizados en la misma comparación.")
     if rows["run"].duplicated().any():
         raise ValueError("La comparación contiene ejecuciones duplicadas.")
-    for metric in METRICS:
+    for metric in metrics:
         # With masked data, a scaled error may be undefined for the entire panel.
         rows[metric] = pd.to_numeric(rows[metric], errors="raise") if metric in rows else np.nan
         if np.isinf(rows[metric]).any() or (rows[metric].dropna() < 0).any():
             raise ValueError(f"Error negativo o infinito en {metric}.")
-    if not rows[list(METRICS)].notna().any().any():
-        raise ValueError("No hay resultados definidos de MASE macro ni de RMSSE macro para graficar.")
+    if not rows[metrics].notna().any().any():
+        raise ValueError("No hay resultados definidos de error macro para graficar.")
     # Never pool seeds, ranks, revisions or strategies into an implicit mean.
     labels = []
     for _, row in rows.iterrows():
@@ -91,12 +95,13 @@ def load_comparison(source: Path) -> tuple[Path, pd.DataFrame, dict]:
     rows["label"] = labels
     duplicate = rows.duplicated(["mode", "label"], keep=False)
     rows.loc[duplicate, "label"] += " [" + rows.loc[duplicate, "run"].str.rsplit("/", n=1).str[-1] + "]"
-    return source, rows.sort_values([*METRICS, "run"], na_position="last"), metadata
+    return source, rows.sort_values([*metrics, "run"], na_position="last"), metadata
 
 
 def matched_pairs(rows: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     """Match configurations, not test winners; FL-only adapters use a labelled LoRA control."""
     centralized = rows.loc[rows["mode"] == "centralized"]
+    metrics = [key for key in (*METRICS, *UNSCALED_METRICS) if key in rows]
     pairs, warnings = [], []
     for _, fed in rows.loc[rows["mode"].isin(FEDERATED_MODES)].iterrows():
         control = fed["adaptation"] in {"flora", "lora-fair"}
@@ -122,7 +127,7 @@ def matched_pairs(rows: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
             "reference_kind": "lora_control" if control else "same_adaptation",
             "label": fed["label"] + (" → LoRA*" if control else ""),
         }
-        for metric in METRICS:
+        for metric in metrics:
             a, b = fed[metric], central[metric]
             pair[f"{metric}_federated"] = a
             pair[f"{metric}_centralized"] = b
@@ -135,9 +140,10 @@ def matched_pairs(rows: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 def cross_pairs(rows: pd.DataFrame) -> pd.DataFrame:
     """Every federated vs every centralized candidate, without claiming causal attribution."""
     records = []
+    metrics = [key for key in (*METRICS, *UNSCALED_METRICS) if key in rows]
     for _, fed in rows.loc[rows["mode"].isin(FEDERATED_MODES)].iterrows():
         for _, central in rows.loc[rows["mode"] == "centralized"].iterrows():
-            for metric in METRICS:
+            for metric in metrics:
                 a, b = fed[metric], central[metric]
                 records.append({
                     "federated_run": fed["run"], "centralized_run": central["run"], "metric": metric,
@@ -147,10 +153,10 @@ def cross_pairs(rows: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
-def _panels(count: int, title: str, subtitle: str) -> tuple[Figure, np.ndarray]:
-    figure = Figure(figsize=(22, max(8, count * .55 + 4)), facecolor="white")
+def _panels(count: int, num_metrics: int, title: str, subtitle: str) -> tuple[Figure, np.ndarray]:
+    figure = Figure(figsize=(11 * num_metrics, max(8, count * .55 + 4)), facecolor="white")
     FigureCanvasAgg(figure)
-    axes = figure.subplots(ncols=len(METRICS), squeeze=False)
+    axes = figure.subplots(ncols=num_metrics, squeeze=False)
     figure.suptitle(title, x=.02, y=.98, ha="left", fontsize=21, weight="bold")
     figure.text(.02, .93, subtitle, fontsize=11, color="#475569")
     figure.text(.02, .018, NOTE, fontsize=10, color="#475569")
@@ -164,16 +170,16 @@ def _panels(count: int, title: str, subtitle: str) -> tuple[Figure, np.ndarray]:
     return figure, axes
 
 
-def _overview(rows: pd.DataFrame, title: str, subtitle: str) -> Figure:
-    figure, axes = _panels(len(rows), title, subtitle + " | Orden por MASE macro y RMSSE macro de test")
+def _overview(rows: pd.DataFrame, title: str, subtitle: str, metrics: dict[str, str]) -> Figure:
+    figure, axes = _panels(len(rows), len(metrics), title, subtitle)
     positions = np.arange(len(rows))
-    for axis, (metric, name) in zip(axes.flat, METRICS.items(), strict=True):
+    for axis, (metric, name) in zip(axes.flat, metrics.items(), strict=True):
         bars = axis.barh(positions, rows[metric].fillna(0), height=.68,
                          color=[COLORS.get(value, "#64748b") for value in rows["adaptation"]])
         axis.set_yticks(positions, rows["label"])
         axis.invert_yaxis()
         axis.set_title(f"{name} ↓", loc="left", weight="bold", pad=12)
-        axis.set_xlabel("Error escalado")
+        axis.set_xlabel("µg/m³" if metric in UNSCALED_METRICS else "Error escalado")
         axis.bar_label(bars, labels=[f"{v:.4f}" if pd.notna(v) else "N/D" for v in rows[metric]],
                        padding=4, fontsize=9)
         maximum = rows[metric].max()
@@ -181,10 +187,10 @@ def _overview(rows: pd.DataFrame, title: str, subtitle: str) -> Figure:
     return figure
 
 
-def _paired(pairs: pd.DataFrame, title: str, subtitle: str) -> Figure:
-    figure, axes = _panels(len(pairs), title, subtitle)
+def _paired(pairs: pd.DataFrame, title: str, subtitle: str, metrics: dict[str, str]) -> Figure:
+    figure, axes = _panels(len(pairs), len(metrics), title, subtitle)
     positions = np.arange(len(pairs))
-    for axis, (metric, name) in zip(axes.flat, METRICS.items(), strict=True):
+    for axis, (metric, name) in zip(axes.flat, metrics.items(), strict=True):
         a, b = pairs[f"{metric}_federated"], pairs[f"{metric}_centralized"]
         axis.hlines(positions, np.minimum(a, b), np.maximum(a, b), color="#94a3b8", linewidth=2)
         axis.scatter(b, positions, color=CENTRALIZED, marker="s", s=48, zorder=3)
@@ -239,6 +245,7 @@ def _matrix(rows: pd.DataFrame, subtitle: str) -> Figure:
 def plot_comparison(source: Path, output: Path | None = None) -> Path:
     """Write PNG/PDF figures, source tables and an offline HTML index into a new directory."""
     source, rows, metadata = load_comparison(source)
+    metrics = {key: title for key, title in (METRICS | UNSCALED_METRICS).items() if key in rows}
     pairs, warnings = matched_pairs(rows)
     warnings = list(metadata.get("warnings", [])) + warnings
     has_scaled_matrix = rows.groupby(rows["mode"].isin(FEDERATED_MODES))["macro-mase"].count().gt(0).all()
@@ -278,10 +285,10 @@ def plot_comparison(source: Path, output: Path | None = None) -> Path:
         ):
             subset = rows.loc[rows["mode"] == mode]
             if not subset.empty:
-                save(_overview(subset, title, subtitle), stem, title)
+                save(_overview(subset, title, subtitle, metrics), stem, title)
         if not pairs.empty:
             title = "Federado frente a centralizado · mismo modelo"
-            save(_paired(pairs, title, subtitle), "03_federado_vs_centralizado", title)
+            save(_paired(pairs, title, subtitle, metrics), "03_federado_vs_centralizado", title)
         if has_scaled_matrix:
             save(_matrix(rows, subtitle), "04_pares_entre_modelos", "Todos los pares entre modelos")
         if not pairs.empty:
@@ -292,12 +299,12 @@ def plot_comparison(source: Path, output: Path | None = None) -> Path:
                     title = f"{MODELS.get(model, model)} · federado frente a centralizado"
                     # Unrecognized CSV labels may be displayed, but not used as paths.
                     name = model if model in MODELS else f"extra_{index:03d}"
-                    save(_paired(subset, title, subtitle), f"modelo_{name}", title)
+                    save(_paired(subset, title, subtitle, metrics), f"modelo_{name}", title)
 
     manifest = {
         "source": str(source), "manifest_sha256": metadata["manifest_sha256"],
         **{key: metadata[key] for key in ("evaluation_sha256", "allow_training_differences") if key in metadata},
-        "metrics": METRICS, "figures": figures, "warnings": warnings,
+        "metrics": metrics, "figures": figures, "warnings": warnings,
         "interpretation": NOTE, "control_note": CONTROL_NOTE,
         "aggregation": "Cada ejecución se muestra por separado, sin promediar semillas ni rangos.",
     }

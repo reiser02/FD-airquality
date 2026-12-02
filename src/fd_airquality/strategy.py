@@ -116,6 +116,14 @@ def aggregate_evaluation(contents: list[RecordDict], weighted_by_key: str) -> Me
             metrics["negative-prediction-fraction"] = metrics["negative-predictions"] / metrics["num-target-slots"]
     if "signed-error-sum" in metrics:
         metrics["bias"] = metrics["signed-error-sum"] / total
+    for name, score in (("mae", float), ("rmse", math.sqrt)):
+        key = f"{name}-error-sum"
+        if all(key in record for record in records):
+            metrics[key] = sum(record[key] for record in records)
+            metrics[name] = score(metrics[key] / total)
+            metrics[f"macro-{name}"] = float(np.mean([
+                score(record[key] / record["num-targets"]) for record in records
+            ]))
     probability_keys = {key for record in records for key in record
                         if key.startswith(("quantile-", "interval-", "wis-", "probabilistic-", "crps-"))}
     for key in sorted(probability_keys):

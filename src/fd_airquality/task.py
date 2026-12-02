@@ -410,6 +410,7 @@ def evaluate_local(
     if not count:
         raise ValueError("No hay targets observados para evaluar.")
     error = np.where(observed, prediction - actual, 0.0)
+    absolute_error, squared_error = np.abs(error), np.square(error)
     days = (pd.to_datetime(artifact["timestamps"][dataset.starts + dataset.context]).strftime("%Y%m%d").to_numpy()
             if dataset.split == "test" and "timestamps" in artifact else None)
     signed_error = float(error.sum())
@@ -429,7 +430,7 @@ def evaluate_local(
         "rmsse-sum": 0.0,
         "rmsse-count": 0,
     }
-    scale = float(artifact.get("validation_mase_scale", 0.))
+    scale = float(artifact.get(f"{dataset.split}_mase_scale", artifact.get("validation_mase_scale", 0.)))
     stats["scaled-crps-eligible"] = int(np.isfinite(scale) and scale > 0)
     if calibration is not None:
         stats["calibration-min-lead-support"] = int(calibration.counts.min())
@@ -451,9 +452,17 @@ def evaluate_local(
             quantile_levels = ESTIMATED_LEVELS
         stats.update(quantile_statistics(actual, values, quantile_levels, raw_quantiles=raw,
                                          seasonal_scale=scale, origin_days=days, crps_levels=DECILES))
-    if days is not None:
-        for day in np.unique(days):
-            stats[f"block-{day}-observed-target-count"] = int(observed[days == day].sum())
+    origin_counts = observed.sum(axis=1)
+    day_masks = {day: days == day for day in np.unique(days)} if days is not None else {}
+    for day, rows in day_masks.items():
+        stats[f"block-{day}-observed-target-count"] = int(origin_counts[rows].sum())
+    for name, errors in (("mae", absolute_error), ("rmse", squared_error)):
+        total = float(errors.sum())
+        stats[f"{name}-error-sum"] = total
+        stats[name] = total / count if name == "mae" else float(np.sqrt(total / count))
+        for day, rows in day_masks.items():
+            stats[f"block-{day}-{name}-error-sum"] = float(errors[rows].sum())
+            stats[f"block-{day}-{name}-target-count"] = stats[f"block-{day}-observed-target-count"]
     lead_counts = observed.sum(axis=0)
     for lead, support in enumerate(lead_counts, start=1):
         stats[f"lead-{lead:02d}-count"] = int(support)
@@ -461,13 +470,12 @@ def evaluate_local(
     if f"{prefix}mase_scale" in artifact and f"{prefix}rmsse_scale" in artifact:
         if prefix:
             stats["error-scale-pairs"] = int(artifact[f"{prefix}scale_pairs"])
-        origin_counts = observed.sum(axis=1)
         valid = origin_counts > 0
-        for name, transform in (("mase", np.abs), ("rmsse", np.square)):
+        for name, errors in (("mase", absolute_error), ("rmsse", squared_error)):
             denominator = float(artifact[f"{prefix}{name}_scale"])
             if not np.isfinite(denominator) or denominator <= 0:
                 continue
-            scaled_error = transform(error) / denominator
+            scaled_error = errors / denominator
             by_origin = scaled_error.sum(axis=1)
             total = float(by_origin.sum())
             per_origin = by_origin[valid] / origin_counts[valid]
@@ -479,11 +487,9 @@ def evaluate_local(
             for lead, numerator in enumerate(scaled_error.sum(axis=0), start=1):
                 stats[f"lead-{lead:02d}-{name}-scaled-error-sum"] = float(numerator)
                 stats[f"lead-{lead:02d}-{name}-target-count"] = int(lead_counts[lead - 1])
-            if days is not None:
-                for day in np.unique(days):
-                    rows = days == day
-                    stats[f"block-{day}-{name}-scaled-error-sum"] = float(by_origin[rows].sum())
-                    stats[f"block-{day}-{name}-target-count"] = int(origin_counts[rows].sum())
+            for day, rows in day_masks.items():
+                stats[f"block-{day}-{name}-scaled-error-sum"] = float(by_origin[rows].sum())
+                stats[f"block-{day}-{name}-target-count"] = stats[f"block-{day}-observed-target-count"]
         return stats
     # Historical schema-2 artifacts only: their original origin-dependent scales
     # are not silently relabelled as a fixed-reference protocol.

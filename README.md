@@ -504,9 +504,12 @@ Consulta [muestreo, padding, folds y controles de
 entrenamiento](TRAINING_CONTROLS.md) para las reglas y opciones.
 
 Se selecciona por **MASE macro de validación**. MASE/RMSSE usan diferencias a
-24 horas. El TOML raíz elige los **28 días anteriores al corte de entrenamiento**
-para ambos splits (`error-scale-reference = "training"`).
-La alternativa explícita `pre-evaluation` usa la referencia anterior a cada split.
+24 horas. El TOML raíz usa los **28 días inmediatamente anteriores a cada split**
+(`error-scale-reference = "pre-evaluation"`): validación usa el final del
+entrenamiento y test usa las observaciones disponibles justo antes de su inicio.
+Con `training` se usa el final del entrenamiento para ambos splits.
+Los manifests existentes conservan su política; para aplicar la configuración
+nueva hay que ejecutar `prepare-backtest` de nuevo.
 El denominador es fijo por estación durante cada periodo y común a todos los modelos.
 Solo se exigen los dos extremos observados; un hueco intermedio no invalida el par.
 Se conservan las horas ausentes, sin compactar ni ampliar la referencia para compensarlas.
@@ -527,14 +530,16 @@ La alternativa explícita es `--selection-metric macro-rmsse`. No hay cambio
 automático de métrica ni ampliación de referencia. Los fallos de integridad o de
 entrenamiento siguen abortando, sin cambiar el panel a mitad del experimento.
 La normalización de entrada sigue ajustándose únicamente con entrenamiento.
-Las evaluaciones nuevas calculan MASE/RMSSE sobre los targets observados en
-unidades originales, sin calcular MAE/RMSE no escalados. En MLP/NLinear/NHITS se ordenan los cuantiles de cada lado
+Las evaluaciones nuevas calculan MASE/RMSSE y también MAE/RMSE en µg/m³ sobre
+los mismos targets observados. `mae` y `rmse` agrupan todos los targets;
+`macro-mae` y `macro-rmse` dan igual peso a cada estación. El CRPS escalado usa
+el denominador MASE del split evaluado. En MLP/NLinear/NHITS se ordenan los cuantiles de cada lado
 sin mover la mediana; se registran los cruces antes y después del ajuste. Esto
 evita intervalos invertidos, **no los calibra**. `comparison.csv` compara candidatos
 agregados e incluye mejoras frente a un único zero-shot del mismo modo con revisión
 y configuración de inferencia compatibles.
 `pairwise_comparison.csv` compara **todos contra todos**, en ambas direcciones,
-para macro-MASE, macro-RMSSE, CRPS y CRPS escalado cuando se dispone de cuantiles. Delta = A − B:
+para MASE/RMSSE macro, MAE/RMSE y sus variantes macro, y CRPS y CRPS escalado cuando se dispone de cuantiles. Delta = A − B:
 negativo favorece A; mejora (%) = `100 × (1 − A/B)`: positiva favorece A y queda vacía si B=0.
 Cambiar la escala de FlowState no excluye ningún candidato de esas comparaciones;
 solo impide atribuir la diferencia exclusivamente a la adaptación si no hay un
@@ -559,10 +564,9 @@ uv run fd-airquality plot reports/backtests/<backtest>/fold_001/comparison --out
 Abre `index.html` en el directorio de salida (por defecto, `<comparación>/plots`).
 `plot` lee una comparación ya auditada, también la de un fold individual, y
 genera PNG, PDF y tablas CSV. No reentrena ni sobrescribe resultados o gráficas
-existentes. Presenta MASE macro y RMSSE macro de test sin promediar semillas o
-rangos ni elegir candidatos por su puntuación de test. Puede leer comparaciones
-históricas, pero no grafica ni exporta MAE/RMSE. Las métricas escaladas no definidas
-se muestran como N/D; si ninguna está definida, no se generan gráficos.
+existentes. Presenta MASE/RMSSE macro y, cuando están disponibles, MAE/RMSE
+macro de test sin promediar semillas o rangos ni elegir candidatos por su
+puntuación de test. Las métricas no definidas se muestran como N/D.
 
 Los cruces del mismo modelo emparejan configuraciones compatibles si hay un único
 control; comprueban semilla, rango, revisión, escala de FlowState, política de
@@ -580,7 +584,7 @@ uv run fd-airquality plot reports/backtests/<backtest> --weekly --output reports
 ```
 
 Se generan curvas de error y posición, mapa de calor, puntos acumulados y tabla
-final para MASE/RMSSE y CRPS, según el soporte. Se agrupa por semana del
+final para MASE/RMSSE, MAE/RMSE macro y CRPS, según el soporte. Se agrupa por semana del
 **origen del pronóstico**, no por fecha de entrenamiento. Se promedian todas las
 semillas por configuración (no se elige la mejor en test). Solo se asignan
 puntos a un grupo fijo de candidatos con cobertura idéntica; las series sin
@@ -743,7 +747,7 @@ Usa `params.seed` y, para adaptadores LoRA, `params.lora_rank` para distinguir
 variantes del mismo método. También puedes filtrar por las etiquetas `model`,
 `mode`, `adaptation` y el parámetro `output_dir`.
 
-Compara `test/macro-mase`, `test/macro-rmsse`, `test/crps`,
+Compara `test/macro-mase`, `test/macro-rmsse`, `test/macro-mae`, `test/macro-rmse`, `test/crps`,
 `test/macro-scaled-crps` y `runtime/wall-seconds`.
 Se conserva el historial agregado de validación, CRPS/WIS si hay cuantiles, la
 selección del checkpoint global cuando corresponde, y el coste de entrenamiento

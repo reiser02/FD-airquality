@@ -18,7 +18,7 @@ from fd_airquality.probabilistic import DECILES
 
 ESTIMATED_LEVELS = DECILES
 POINT_MODELS = (*AUTOENCODER_MODELS, "linear-6lags", "holt", "nlinear-point")
-SCALED_CRPS_PROTOCOL = "station_crps_divided_by_training_mase_scale_macro_v1"
+SCALED_CRPS_PROTOCOL = "station_crps_divided_by_split_mase_scale_macro_v2"
 
 
 def calibration_enabled(settings) -> bool:

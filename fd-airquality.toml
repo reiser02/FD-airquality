@@ -57,7 +57,7 @@ error-scale-hours = 672
 error-scale-policy = "unfloored"
 # "training" usa el final del entrenamiento para ambos splits;
 # "pre-evaluation" usa el inicio de cada split (la referencia de test puede incluir validación).
-error-scale-reference = "training"
+error-scale-reference = "pre-evaluation"
 # Suelo con la política "epsilon": ε para MASE y ε² para RMSSE, si hay suficientes pares.
 error-scale-epsilon = 0.01
 # Mínimo de pares con ambos extremos observados; si no se alcanza, la escala queda indefinida.
